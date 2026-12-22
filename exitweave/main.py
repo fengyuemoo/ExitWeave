@@ -9,12 +9,14 @@ import threading
 
 from . import config
 from .manager import ExitWeaveManager
-from .web import serve
+from .web import SubscriptionHTTPServer, serve
 
 
 def main() -> int:
     token = config.ADMIN_TOKEN or secrets.token_urlsafe(32)
     manager = ExitWeaveManager()
+    subscription_server = SubscriptionHTTPServer(manager)
+    manager.subscription_server = subscription_server
     try:
         server = serve(manager, token)
     except OSError as exc:
@@ -48,6 +50,7 @@ def main() -> int:
         server.serve_forever(poll_interval=0.5)
     finally:
         server.server_close()
+        subscription_server.close()
         manager.close()
     return 0
 

@@ -52,14 +52,14 @@ class Socks5Server:
     """单个认证 SOCKS5 监听器，远程访问按来源 IPv4 网段限制。"""
     def __init__(self, port: int, username: str, password: str,
                  tunnel_ready: Callable[[], bool], host: str = "127.0.0.1",
-                 allowed_sources: list[str] | None = None) -> None:
+                 allowed_sources: list[str] | None = None,
+                 restrict_sources: bool = False) -> None:
         self.port = port
         self.username = username.encode("utf-8")
         self.password = password.encode("utf-8")
         self.tunnel_ready = tunnel_ready
         self.host = host
-        if host != '127.0.0.1' and not allowed_sources:
-            raise ValueError('远程 SOCKS5 监听必须配置允许来源')
+        self.restrict_sources = restrict_sources
         self.allowed_sources = tuple(ipaddress.IPv4Network(item) for item in
                                      (allowed_sources if allowed_sources is not None else ['127.0.0.0/8']))
         self._clients: set[socket.socket] = set()
@@ -77,6 +77,8 @@ class Socks5Server:
             daemon_threads = True
 
             def verify_request(self, request: socket.socket, client_address: tuple) -> bool:
+                if owner.host != '127.0.0.1' and not owner.restrict_sources:
+                    return True
                 address = ipaddress.IPv4Address(client_address[0])
                 return any(address in net for net in owner.allowed_sources)
 

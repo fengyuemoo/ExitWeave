@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import secrets
+import ssl
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
@@ -18,6 +19,68 @@ WEB_DIR = Path(__file__).resolve().parent / "web"
 class ExitWeaveHTTPServer(ThreadingHTTPServer):
     daemon_threads = True
     allow_reuse_address = True
+
+
+class SubscriptionHTTPServer:
+    """Small HTTPS-only endpoint for importing a private, tokenized subscription."""
+    def __init__(self, manager: ExitWeaveManager) -> None:
+        self.manager = manager
+        self._lock = __import__('threading').RLock()
+        self._server: ThreadingHTTPServer | None = None
+
+    def refresh(self) -> None:
+        with self._lock:
+            if self._server:
+                self._server.shutdown()
+                self._server.server_close()
+                self._server = None
+            settings = self.manager.protocols.settings()
+            if not settings['domain'] or not self.manager.protocols.certificate_ready(settings['domain']):
+                return
+            manager = self.manager
+
+            class Handler(BaseHTTPRequestHandler):
+                def log_message(self, fmt: str, *args: Any) -> None:
+                    return
+
+                def do_GET(self) -> None:
+                    path = urlsplit(self.path).path
+                    prefix = '/sub/'
+                    if not path.startswith(prefix):
+                        self.send_error(404)
+                        return
+                    token = path[len(prefix):]
+                    payload = manager.subscription(token) if token and '/' not in token else None
+                    if payload is None:
+                        self.send_error(404)
+                        return
+                    body = payload.encode('ascii')
+                    self.send_response(200)
+                    self.send_header('Content-Type', 'text/plain; charset=utf-8')
+                    self.send_header('Content-Length', str(len(body)))
+                    self.send_header('Cache-Control', 'no-store')
+                    self.end_headers()
+                    self.wfile.write(body)
+
+            server = ThreadingHTTPServer(('0.0.0.0', config.SUBSCRIPTION_PORT), Handler)
+            server.daemon_threads = True
+            try:
+                cert, key = self.manager.protocols.certificate_paths(settings['domain'])
+                context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+                context.load_cert_chain(str(cert), str(key))
+                server.socket = context.wrap_socket(server.socket, server_side=True)
+                self._server = server
+                __import__('threading').Thread(target=server.serve_forever, daemon=True).start()
+            except Exception:
+                server.server_close()
+                raise
+
+    def close(self) -> None:
+        with self._lock:
+            server, self._server = self._server, None
+            if server:
+                server.shutdown()
+                server.server_close()
 
 
 def make_handler(manager: ExitWeaveManager, token: str) -> type[BaseHTTPRequestHandler]:
@@ -105,7 +168,12 @@ def make_handler(manager: ExitWeaveManager, token: str) -> type[BaseHTTPRequestH
                 elif path == '/api/proxy/settings':
                     result = {'ok': True, 'proxy_settings': manager.set_proxy_settings(
                         body.get('remote_enabled'), body.get('public_host', ''),
-                        body.get('allowed_sources', ''))}
+                        body.get('allowed_sources', ''), body.get('restrict_sources', False))}
+                elif path == '/api/protocol/settings':
+                    result = {'ok': True, 'protocol_settings': manager.set_protocol_domain(
+                        body.get('domain', ''))}
+                elif path == '/api/protocol/certificate':
+                    result = {'ok': True, **manager.request_certificate()}
                 elif path == "/api/connect":
                     result = {"ok": True, "exit": manager.connect(str(body.get("node_id", "")))}
                 elif path == "/api/disconnect":

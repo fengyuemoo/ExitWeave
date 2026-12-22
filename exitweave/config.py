@@ -57,6 +57,17 @@ ASN_CACHE_TTL = int(os.environ.get("EXITWEAVE_ASN_CACHE_TTL", "604800"))
 # SOCKS5 最大并发连接数
 SOCKS_MAX_CONNECTIONS = int(os.environ.get("EXITWEAVE_SOCKS_MAX_CONNS", "256"))
 
+# sing-box 协议服务端口。三个协议使用不同端口，避免互相抢占监听端口。
+VLESS_PORT = int(os.environ.get("EXITWEAVE_VLESS_PORT", "20001"))
+VMESS_PORT = int(os.environ.get("EXITWEAVE_VMESS_PORT", "20002"))
+TROJAN_PORT = int(os.environ.get("EXITWEAVE_TROJAN_PORT", "20003"))
+SUBSCRIPTION_PORT = int(os.environ.get("EXITWEAVE_SUBSCRIPTION_PORT", "443"))
+SING_BOX_BIN = os.environ.get("EXITWEAVE_SING_BOX_BIN", "sing-box")
+CERTBOT_BIN = os.environ.get("EXITWEAVE_CERTBOT_BIN", "certbot")
+LETSENCRYPT_LIVE_DIR = Path(os.environ.get(
+    "EXITWEAVE_LETSENCRYPT_LIVE_DIR", "/etc/letsencrypt/live"
+))
+
 # 本地代理用户名（如设置则启用 SOCKS5 认证）
 LOCAL_PROXY_USER = os.environ.get("LOCAL_PROXY_USER", "")
 LOCAL_PROXY_PASS = os.environ.get("LOCAL_PROXY_PASS", "")

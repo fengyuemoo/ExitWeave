@@ -12,6 +12,7 @@ from .socks import Socks5Server
 from .proxy_settings import ProxySettings
 from .tunnel import TunnelManager
 from .update import UpdateManager
+from .protocols import ProtocolGateway
 
 
 class ExitWeaveManager:
@@ -30,6 +31,8 @@ class ExitWeaveManager:
         self.exit: dict[str, Any] | None = None
         self.events: list[dict[str, str]] = []
         self.updater = UpdateManager()
+        self.protocols = ProtocolGateway()
+        self.subscription_server: Any = None
         self._stop = threading.Event()
         self._classifier: threading.Thread | None = None
 
@@ -114,10 +117,12 @@ class ExitWeaveManager:
             username = "ew" + secrets.token_urlsafe(6).replace("-", "a").replace("_", "b")[:8]
             password = secrets.token_urlsafe(18)
             proxy = self.proxy_settings.snapshot()
+            protocol_credentials = self.protocols.new_credentials()
             socks = Socks5Server(port, username, password,
                                  tunnel_ready=lambda: self.tunnel.status()["status"] == "up",
                                  host=proxy['listen_host'],
-                                 allowed_sources=['127.0.0.0/8', *proxy['allowed_sources']])
+                                 allowed_sources=['127.0.0.0/8', *proxy['allowed_sources']],
+                                 restrict_sources=proxy['restrict_sources'])
             socks.start()
         except Exception as exc:
             self.tunnel.disconnect()
@@ -128,6 +133,7 @@ class ExitWeaveManager:
             self.exit = {
                 "id": secrets.token_hex(8), "node_id": node_id, "hostname": node.get("hostname"),
                 "port": port, "username": username, "password": password, "status": "up",
+                **protocol_credentials,
                 'proxy_host': proxy['public_host'] if proxy['remote_enabled'] else '127.0.0.1',
                 'remote_enabled': proxy['remote_enabled'],
                 "ip": node.get("ip"), "ip_type": node.get("ip_type", "unknown"),
@@ -135,6 +141,11 @@ class ExitWeaveManager:
                 "ip_type_confidence": node.get("ip_type_confidence", "low"),
                 "ip_type_sources": node.get("ip_type_sources", []),
             }
+        protocol_error = self._start_protocol_safely(protocol_credentials)
+        with self.lock:
+            if self.exit:
+                self.exit['protocol_error'] = protocol_error
+        self._refresh_subscription_safely()
         self._event(f"已连接 {node.get('hostname')}，SOCKS5 监听 {proxy['listen_host']}:{port}")
         return self._public_exit() or {}
 
@@ -149,18 +160,73 @@ class ExitWeaveManager:
             self.exit = None
         if socks:
             socks.stop()
+        self.protocols.stop()
         self.tunnel.disconnect()
         if had_exit:
             self._event("已断开当前出口")
 
-    def set_proxy_settings(self, enabled: bool, host: str, sources: str | list[str]) -> dict:
+    def _refresh_subscription_safely(self) -> None:
+        if not self.subscription_server:
+            return
+        try:
+            self.subscription_server.refresh()
+        except Exception as exc:
+            # Port 443 is an optional convenience endpoint. Its failure must
+            # not invalidate SOCKS5 or the three protocol inbounds.
+            self._event(f'订阅 HTTPS 服务暂不可用：{exc}')
+
+    def _start_protocol_safely(self, credentials: dict[str, str]) -> str:
+        try:
+            settings = self.protocols.settings()
+            return self.protocols.start(settings['domain'], credentials)
+        except Exception as exc:
+            # Protocol services are optional. A malformed local setting or a
+            # filesystem error must never take down a working SOCKS5 tunnel.
+            self.protocols.stop()
+            return f'协议服务暂不可用：{exc}'
+
+    def set_proxy_settings(self, enabled: bool, host: str, sources: str | list[str],
+                           restrict_sources: bool = False) -> dict:
         with self._connection_lock:
             with self.lock:
-                self.proxy_settings.save(enabled, host, sources)
+                self.proxy_settings.save(enabled, host, sources, restrict_sources)
             # Reconnect explicitly so old sessions and credentials cannot survive a policy change.
             self.disconnect()
             self._event('远程代理设置已保存，请重新选择节点连接')
             return self.proxy_settings.snapshot()
+
+    def set_protocol_domain(self, domain: str) -> dict[str, str]:
+        with self._connection_lock:
+            result = self.protocols.set_domain(domain)
+            if self.exit:
+                credentials = {key: self.exit[key] for key in
+                               ('vless_uuid', 'vmess_uuid', 'trojan_password', 'subscription_token')}
+                self.exit['protocol_error'] = self._start_protocol_safely(credentials)
+            self._refresh_subscription_safely()
+            return result
+
+    def request_certificate(self) -> dict[str, str]:
+        result = self.protocols.request_certificate()
+        with self._connection_lock:
+            if self.exit:
+                credentials = {key: self.exit[key] for key in
+                               ('vless_uuid', 'vmess_uuid', 'trojan_password', 'subscription_token')}
+                self.exit['protocol_error'] = self._start_protocol_safely(credentials)
+            self._refresh_subscription_safely()
+        return result
+
+    def subscription(self, token: str) -> str | None:
+        with self.lock:
+            if not self.exit or not secrets.compare_digest(
+                    str(self.exit.get('subscription_token', '')), token):
+                return None
+            protocol = self.protocols.status()
+            if not protocol['available']:
+                return None
+            socks = {'remote_enabled': self.proxy_settings.snapshot()['remote_enabled'],
+                     'username': str(self.exit['username']), 'password': str(self.exit['password']),
+                     'port': str(self.exit['port'])}
+            return self.protocols.subscription(self.protocols.links(str(protocol['domain']), socks))
 
     def set_residential_only(self, enabled: bool) -> None:
         with self.lock:
@@ -180,6 +246,7 @@ class ExitWeaveManager:
                 socks, self.socks = self.socks, None
                 if socks:
                     threading.Thread(target=socks.stop, daemon=True).start()
+                threading.Thread(target=self.protocols.stop, daemon=True).start()
             supported, reason = self.tunnel.supported()
             visible = nodes.filter_candidates(self.nodes, self.residential_only)
             return {
@@ -192,13 +259,34 @@ class ExitWeaveManager:
                 "tunnel_status": current["status"], "tunnel_log": current.get("log", []),
                 "update": self.updater.snapshot(),
                 'proxy_settings': self.proxy_settings.snapshot(),
+                'protocol_settings': self._safe_protocol_settings(),
+                'protocol_status': self.protocols.status(),
             }
 
-    def credentials(self) -> dict[str, str]:
+    def _safe_protocol_settings(self) -> dict[str, str]:
+        try:
+            return self.protocols.settings()
+        except (OSError, ValueError) as exc:
+            return {'domain': '', 'error': str(exc)}
+
+    def credentials(self) -> dict[str, Any]:
         with self.lock:
             if not self.exit:
                 raise ValueError("当前没有活动出口")
-            return {"username": str(self.exit["username"]), "password": str(self.exit["password"])}
+            credentials = {"username": str(self.exit["username"]),
+                           "password": str(self.exit["password"])}
+            protocol = self.protocols.status()
+            result: dict[str, Any] = {'username': credentials['username'],
+                                      'password': credentials['password'],
+                                      'protocol_available': bool(protocol['available']),
+                                      'protocol_error': str(protocol['error'])}
+            if protocol['available']:
+                socks = {**credentials, 'port': str(self.exit['port']),
+                         'remote_enabled': self.proxy_settings.snapshot()['remote_enabled']}
+                result.update(links=self.protocols.links(str(protocol['domain']), socks),
+                              subscription_url=(f"https://{protocol['domain']}:{config.SUBSCRIPTION_PORT}/sub/"
+                                                f"{self.exit['subscription_token']}"))
+            return result
 
     def check_update(self) -> dict[str, Any]:
         return self.updater.check()
@@ -209,7 +297,8 @@ class ExitWeaveManager:
     def _public_exit(self) -> dict[str, Any] | None:
         if not self.exit:
             return None
-        return {key: value for key, value in self.exit.items() if key not in {"username", "password"}}
+        return {key: value for key, value in self.exit.items() if key not in {
+            "username", "password", "vless_uuid", "vmess_uuid", "trojan_password", "subscription_token"}}
 
     @staticmethod
     def _public_node(node: dict[str, Any]) -> dict[str, Any]:
