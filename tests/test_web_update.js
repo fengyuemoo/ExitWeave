@@ -20,17 +20,22 @@ const applySource = extractFunction(
   'applyUpdate',
   /async function applyUpdate\(\) \{[\s\S]*?\n\}/,
 );
+const actionSource = extractFunction(
+  'action helpers',
+  /function syncActionButtons\(\) \{[\s\S]*?function finishAction\(action\) \{[\s\S]*?\n\}/,
+);
 
 function makeContext(update, post) {
   const elements = Object.fromEntries(
-    ['update-state', 'update-message', 'update-detail', 'update-check-button', 'update-apply-button']
+    ['update-state', 'update-message', 'update-detail', 'update-check-button', 'update-apply-button',
+      'refresh-button', 'disconnect-button']
       .map((id) => [id, { textContent: '', className: '', disabled: false }]),
   );
   const values = new Map();
   const scheduled = [];
   let reloadCount = 0;
   const context = {
-    state: { data: { update } },
+    state: { data: { update }, pendingAction: null },
     document: { getElementById: (id) => elements[id] },
     sessionStorage: {
       getItem: (key) => values.get(key) || null,
@@ -43,7 +48,7 @@ function makeContext(update, post) {
     post,
     note: () => {},
   };
-  vm.runInNewContext(renderSource + '; ' + applySource, context);
+  vm.runInNewContext(actionSource + '; ' + renderSource + '; ' + applySource, context);
   return { context, elements, values, scheduled, reloadCount: () => reloadCount };
 }
 
@@ -88,4 +93,36 @@ test('idle status clears a marker when the update request was not accepted', () 
 
   assert.equal(fixture.values.has('exitweave-update-reload'), false);
   assert.equal(fixture.scheduled.length, 0);
+});
+
+test('update details distinguish the app version from Git commit identifiers', () => {
+  const fixture = makeContext({ current_version: '0.1.0' }, async () => ({}));
+  fixture.context.renderUpdate({
+    ok: true,
+    current_version: '0.1.0',
+    current_commit_short: 'abc1234',
+    latest_commit_short: 'def5678',
+    latest_message: 'Improve connection feedback',
+  });
+
+  assert.match(fixture.elements['update-detail'].textContent, /应用版本 v0\.1\.0/);
+  assert.match(fixture.elements['update-detail'].textContent, /当前提交 abc1234/);
+  assert.match(fixture.elements['update-detail'].textContent, /最新提交 def5678/);
+  assert.match(fixture.elements['update-detail'].textContent, /提交说明 Improve connection feedback/);
+});
+
+test('update apply button shows immediate and ongoing progress feedback', async () => {
+  let completePost;
+  const fixture = makeContext({ latest_commit: 'b'.repeat(40) }, () => new Promise((resolve) => {
+    completePost = resolve;
+  }));
+  const pending = fixture.context.applyUpdate();
+
+  assert.equal(fixture.elements['update-apply-button'].textContent, '正在启动更新…');
+  assert.equal(fixture.elements['update-apply-button'].disabled, true);
+  completePost({ message: '更新任务已启动' });
+  await pending;
+
+  assert.equal(fixture.elements['update-apply-button'].textContent, '更新中…');
+  assert.equal(fixture.elements['update-apply-button'].disabled, true);
 });
