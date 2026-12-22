@@ -7,6 +7,13 @@
 import os
 from pathlib import Path
 
+VERSION = "0.1.0"
+
+# ── 更新相关 --------------------------------------------------
+UPDATE_REPOSITORY = "https://github.com/fengyuemoo/ExitWeave.git"
+UPDATE_BRANCH = "main"
+UPDATE_GITHUB_API = "https://api.github.com/repos/fengyuemoo/ExitWeave/commits/main"
+
 # ── UI 面板 --------------------------------------------------
 # Web 面板监听端口
 UI_PORT = int(os.environ.get("EXITWEAVE_UI_PORT", "8787"))

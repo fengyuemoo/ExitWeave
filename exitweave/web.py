@@ -60,6 +60,10 @@ def make_handler(manager: ExitWeaveManager, token: str) -> type[BaseHTTPRequestH
                 if self._authorized():
                     self._json(200, manager.snapshot())
                 return
+            if path == "/api/update/check":
+                if self._authorized():
+                    self._json(200, manager.check_update())
+                return
             if path == "/" or path == "/index.html":
                 filename = WEB_DIR / "index.html"
             elif path in {"/app.js", "/style.css"}:
@@ -77,6 +81,7 @@ def make_handler(manager: ExitWeaveManager, token: str) -> type[BaseHTTPRequestH
             self.send_header("Content-Type", mime)
             self.send_header("Content-Length", str(len(payload)))
             self.send_header("X-Content-Type-Options", "nosniff")
+            self.send_header("Cache-Control", "no-store")
             self.send_header("Content-Security-Policy", "default-src 'self'; connect-src 'self'; img-src 'self' data:; style-src 'self'; script-src 'self'; base-uri 'none'; frame-ancestors 'none'")
             self.end_headers()
             self.wfile.write(payload)
@@ -104,6 +109,11 @@ def make_handler(manager: ExitWeaveManager, token: str) -> type[BaseHTTPRequestH
                     result = {"ok": True}
                 elif path == "/api/credentials":
                     result = {"ok": True, **manager.credentials()}
+                elif path == "/api/update/apply":
+                    expected_commit = body.get("commit")
+                    if not isinstance(expected_commit, str):
+                        raise ValueError("请先检查更新并提供确认的提交编号")
+                    result = manager.apply_update(expected_commit)
                 else:
                     self._json(404, {"error": "API 路径不存在"})
                     return

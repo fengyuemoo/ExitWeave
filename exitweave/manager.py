@@ -10,6 +10,7 @@ from typing import Any
 from . import config, nodes
 from .socks import Socks5Server
 from .tunnel import TunnelManager
+from .update import UpdateManager
 
 
 class ExitWeaveManager:
@@ -25,6 +26,7 @@ class ExitWeaveManager:
         self.socks: Socks5Server | None = None
         self.exit: dict[str, Any] | None = None
         self.events: list[dict[str, str]] = []
+        self.updater = UpdateManager()
         self._stop = threading.Event()
         self._classifier: threading.Thread | None = None
 
@@ -156,13 +158,14 @@ class ExitWeaveManager:
             supported, reason = self.tunnel.supported()
             visible = nodes.filter_candidates(self.nodes, self.residential_only)
             return {
-                "version": "0.1.0", "demo": False, "platform_supported": supported,
+                "version": config.VERSION, "demo": False, "platform_supported": supported,
                 "platform_reason": reason, "residential_only": self.residential_only,
                 "refreshing": self.refreshing, "last_refresh": self.last_refresh,
                 "source": self.source, "source_stale": bool(self.last_refresh and time.time() - self.last_refresh > config.FETCH_INTERVAL * 2),
                 "error": self.error, "nodes": [self._public_node(n) for n in visible],
                 "exit": self._public_exit() if self.exit else None, "events": list(self.events),
                 "tunnel_status": current["status"], "tunnel_log": current.get("log", []),
+                "update": self.updater.snapshot(),
             }
 
     def credentials(self) -> dict[str, str]:
@@ -170,6 +173,12 @@ class ExitWeaveManager:
             if not self.exit:
                 raise ValueError("当前没有活动出口")
             return {"username": str(self.exit["username"]), "password": str(self.exit["password"])}
+
+    def check_update(self) -> dict[str, Any]:
+        return self.updater.check()
+
+    def apply_update(self, expected_commit: str) -> dict[str, Any]:
+        return self.updater.apply(expected_commit)
 
     def _public_exit(self) -> dict[str, Any] | None:
         if not self.exit:
