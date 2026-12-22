@@ -1,0 +1,127 @@
+"""认证 SOCKS5 TCP CONNECT 服务端。UDP ASSOCIATE 当前明确拒绝。"""
+
+from __future__ import annotations
+
+import ipaddress
+import socket
+import socketserver
+import struct
+import threading
+from typing import Callable
+
+
+def _read_exact(sock: socket.socket, size: int) -> bytes:
+    data = bytearray()
+    while len(data) < size:
+        chunk = sock.recv(size - len(data))
+        if not chunk:
+            raise ConnectionError("客户端提前断开")
+        data.extend(chunk)
+    return bytes(data)
+
+
+def _reply(client: socket.socket, code: int) -> None:
+    client.sendall(b"\x05" + bytes([code]) + b"\x00\x01\x00\x00\x00\x00\x00\x00")
+
+
+def _relay(left: socket.socket, right: socket.socket) -> None:
+    sockets = (left, right)
+    try:
+        while True:
+            readable, _, _ = __import__("select").select(sockets, [], [], 300)
+            if not readable:
+                return
+            for source in readable:
+                target = right if source is left else left
+                data = source.recv(65536)
+                if not data:
+                    return
+                target.sendall(data)
+    except OSError:
+        return
+    finally:
+        for sock in sockets:
+            try:
+                sock.shutdown(socket.SHUT_RDWR)
+            except OSError:
+                pass
+            sock.close()
+
+
+class Socks5Server:
+    """每个进程仅暴露一个 localhost SOCKS5 端口和一组认证凭据。"""
+    def __init__(self, port: int, username: str, password: str,
+                 tunnel_ready: Callable[[], bool], host: str = "127.0.0.1") -> None:
+        self.port = port
+        self.username = username.encode("utf-8")
+        self.password = password.encode("utf-8")
+        self.tunnel_ready = tunnel_ready
+        self.host = host
+        self._server: socketserver.ThreadingTCPServer | None = None
+        self._thread: threading.Thread | None = None
+
+    def start(self) -> None:
+        owner = self
+
+        class Handler(socketserver.BaseRequestHandler):
+            def handle(self) -> None:
+                client: socket.socket = self.request
+                client.settimeout(20)
+                try:
+                    version, count = _read_exact(client, 2)
+                    methods = _read_exact(client, count)
+                    if version != 5 or 2 not in methods:
+                        client.sendall(b"\x05\xff")
+                        return
+                    client.sendall(b"\x05\x02")
+                    version, ulen = _read_exact(client, 2)
+                    user = _read_exact(client, ulen)
+                    plen = _read_exact(client, 1)[0]
+                    password = _read_exact(client, plen)
+                    if version != 1 or user != owner.username or password != owner.password:
+                        client.sendall(b"\x01\x01")
+                        return
+                    client.sendall(b"\x01\x00")
+                    ver, command, reserved, atyp = _read_exact(client, 4)
+                    if ver != 5 or reserved != 0:
+                        _reply(client, 1)
+                        return
+                    if command != 1:
+                        _reply(client, 7 if command in (2, 3) else 8)
+                        return
+                    if atyp == 1:
+                        host = socket.inet_ntop(socket.AF_INET, _read_exact(client, 4))
+                    elif atyp == 3:
+                        length = _read_exact(client, 1)[0]
+                        host = _read_exact(client, length).decode("idna")
+                    elif atyp == 4:
+                        host = socket.inet_ntop(socket.AF_INET6, _read_exact(client, 16))
+                    else:
+                        _reply(client, 8)
+                        return
+                    port = struct.unpack("!H", _read_exact(client, 2))[0]
+                    if not owner.tunnel_ready():
+                        _reply(client, 4)
+                        return
+                    try:
+                        upstream = socket.create_connection((host, port), timeout=15)
+                    except OSError:
+                        _reply(client, 5)
+                        return
+                    client.sendall(b"\x05\x00\x00\x01\x00\x00\x00\x00\x00\x00")
+                    client.settimeout(None)
+                    _relay(client, upstream)
+                except (OSError, ValueError, UnicodeError, ConnectionError):
+                    return
+
+        self._server = socketserver.ThreadingTCPServer((self.host, self.port), Handler, bind_and_activate=True)
+        self._server.daemon_threads = True
+        self._thread = threading.Thread(target=self._server.serve_forever, daemon=True)
+        self._thread.start()
+
+    def stop(self) -> None:
+        server, self._server = self._server, None
+        if server:
+            server.shutdown()
+            server.server_close()
+

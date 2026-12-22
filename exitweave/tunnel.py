@@ -1,0 +1,128 @@
+"""单活动 OpenVPN 隧道生命周期管理。
+
+本版本为单机 Linux MVP。VPNGate 配置会通过 OpenVPN 写入主机路由，因而服务
+默认只绑定回环地址。多隧道并行需要独立网络命名空间，当前版本不会伪装支持。
+"""
+
+from __future__ import annotations
+
+import os
+import platform
+import shutil
+import subprocess
+import tempfile
+import threading
+import time
+from pathlib import Path
+from typing import Any
+
+from . import config
+
+
+class TunnelError(RuntimeError):
+    pass
+
+
+class TunnelManager:
+    def __init__(self) -> None:
+        self._lock = threading.RLock()
+        self._process: subprocess.Popen[str] | None = None
+        self._config_path: Path | None = None
+        self._node: dict[str, Any] | None = None
+        self._log: list[str] = []
+        self._connected_at: float | None = None
+
+    @staticmethod
+    def supported() -> tuple[bool, str]:
+        if platform.system() != "Linux":
+            return False, "真实隧道需要 Linux VPS，当前运行环境不受支持"
+        if os.geteuid() != 0:
+            return False, "OpenVPN 需要 root 权限或具备 TUN/路由权限的 capability"
+        if not shutil.which(config.OPENVPN_BIN):
+            return False, f"未找到 OpenVPN 可执行文件：{config.OPENVPN_BIN}"
+        return True, ""
+
+    def status(self) -> dict[str, Any]:
+        with self._lock:
+            alive = self._process is not None and self._process.poll() is None
+            return {
+                "status": "up" if alive and self._connected_at else "connecting" if alive else "down",
+                "node_id": self._node.get("id") if self._node else None,
+                "hostname": self._node.get("hostname") if self._node else None,
+                "connected_at": self._connected_at,
+                "error": self._log[-1] if self._log and not alive else "",
+                "log": self._log[-20:],
+            }
+
+    def connect(self, node: dict[str, Any], timeout: float = 45) -> None:
+        supported, reason = self.supported()
+        if not supported:
+            raise TunnelError(reason)
+        if not node.get("config"):
+            raise TunnelError("节点缺少 OpenVPN 配置")
+        self.disconnect()
+        fd, path = tempfile.mkstemp(prefix="exitweave-", suffix=".ovpn", dir=config.DATA_DIR)
+        self._config_path = Path(path)
+        try:
+            os.fchmod(fd, 0o600)
+            with os.fdopen(fd, "w", encoding="utf-8") as stream:
+                stream.write(node["config"])
+                stream.write("\n\n# ExitWeave MVP - one active tunnel\n")
+                # VPNGate 的 redirect-gateway push 用于把主机出口切入本隧道。
+                # 单隧道 MVP 不设置 route-nopull，否则 SOCKS 流量会直出本机网络。
+                stream.write("verb 3\n")
+            command = [config.OPENVPN_BIN, "--config", str(self._config_path), "--auth-nocache"]
+            with self._lock:
+                self._node = node
+                self._log = []
+                self._process = subprocess.Popen(
+                    command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                    text=True, encoding="utf-8", errors="replace", bufsize=1,
+                    start_new_session=True,
+                )
+                process = self._process
+            deadline = time.monotonic() + timeout
+            assert process.stdout is not None
+            reader = threading.Thread(target=self._read_output, args=(process,), daemon=True)
+            reader.start()
+            while time.monotonic() < deadline:
+                if process.poll() is not None:
+                    raise TunnelError("OpenVPN 进程退出：" + " | ".join(self._log[-5:]))
+                if any("Initialization Sequence Completed" in line for line in self._log):
+                    with self._lock:
+                        self._connected_at = time.time()
+                    return
+                time.sleep(0.1)
+            raise TunnelError("等待 OpenVPN 握手超时")
+        except Exception:
+            self.disconnect()
+            raise
+
+    def _read_output(self, process: subprocess.Popen[str]) -> None:
+        if process.stdout is None:
+            return
+        for line in process.stdout:
+            with self._lock:
+                self._log.append(line.rstrip())
+                self._log = self._log[-100:]
+
+    def disconnect(self) -> None:
+        with self._lock:
+            process, path = self._process, self._config_path
+            self._process = None
+            self._config_path = None
+            self._node = None
+            self._connected_at = None
+        if process and process.poll() is None:
+            try:
+                process.terminate()
+                process.wait(timeout=8)
+            except subprocess.TimeoutExpired:
+                process.kill()
+                process.wait(timeout=3)
+        if path:
+            path.unlink(missing_ok=True)
+
+    def active_node(self) -> dict[str, Any] | None:
+        with self._lock:
+            return dict(self._node) if self._node else None

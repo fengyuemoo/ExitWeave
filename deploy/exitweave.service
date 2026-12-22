@@ -1,0 +1,18 @@
+[Unit]
+Description=ExitWeave VPN egress manager
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=/opt/ExitWeave
+EnvironmentFile=/etc/exitweave/exitweave.env
+ExecStart=/usr/bin/python3 -m exitweave.main
+Restart=on-failure
+RestartSec=5
+User=root
+Group=root
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target

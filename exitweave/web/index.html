@@ -1,0 +1,45 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#101820">
+  <title>ExitWeave · 出口编织</title>
+  <link rel="stylesheet" href="/style.css">
+  <script src="/app.js" defer></script>
+</head>
+<body>
+  <header class="topbar">
+    <a class="brand" href="/"><span class="brand-mark">EW</span><span><b>ExitWeave</b><small>出口编织 · VPN 出口管理</small></span></a>
+    <div class="top-actions"><span id="connection-pill" class="pill muted">尚未连接</span><button id="refresh-button" class="button secondary">刷新节点</button></div>
+  </header>
+  <main class="page">
+    <section class="hero"><div><p class="eyebrow">VPN出口工作台</p><h1>把出口，织成可选的网络。</h1><p class="subhead">浏览 VPNGate 节点，查看出口 IP 类型，再启动一条带认证的 SOCKS5 连接。</p></div><div class="hero-note"><span class="note-icon">i</span><span>免费节点可用性和 IP 类型会变化。住宅标签包含置信度，请结合来源判断。</span></div></section>
+    <section id="notice" class="notice hidden" role="status"></section>
+    <section class="summary-grid">
+      <article class="summary-card"><span>当前出口</span><strong id="current-node">未连接</strong><small id="current-ip">等待选择节点</small></article>
+      <article class="summary-card"><span>SOCKS5 端口</span><strong id="current-port">—</strong><small>仅本机监听</small></article>
+      <article class="summary-card"><span>已发现节点</span><strong id="node-count">0</strong><small id="last-updated">尚未刷新</small></article>
+      <article class="summary-card"><span>类型概览</span><strong id="type-count">—</strong><small>标签始终显示</small></article>
+    </section>
+    <section class="exit-card panel">
+      <div class="section-heading"><div><p class="eyebrow">活动出口</p><h2>SOCKS5 连接</h2></div><button id="disconnect-button" class="button danger" disabled>断开出口</button></div>
+      <div id="empty-exit" class="empty-state"><span class="empty-symbol">↗</span><div><b>还没有活动出口</b><p>从下面的节点列表选择一条线路。</p></div></div>
+      <div id="active-exit" class="active-exit hidden">
+        <div class="active-meta"><div><span class="label">当前节点</span><b id="exit-name">—</b></div><div><span class="label">出口候选 IP</span><b id="exit-ip">—</b></div><div><span class="label">SOCKS5 地址</span><b id="proxy-address">127.0.0.1:—</b></div></div>
+        <div class="credentials"><div><span class="label">连接地址</span><code id="proxy-url">—</code></div><button id="copy-button" class="button secondary">复制</button><button id="reveal-button" class="button secondary">显示凭据</button></div>
+        <p class="quiet">本机监听地址为 127.0.0.1。远程使用请通过 SSH 本地端口转发连接 VPS。当前版本支持 TCP CONNECT，不支持 UDP ASSOCIATE。</p>
+      </div>
+    </section>
+    <section class="panel nodes-panel">
+      <div class="section-heading"><div><p class="eyebrow">出口目录</p><h2>VPNGate 节点 <span id="refresh-state" class="refresh-state"></span></h2></div><label class="toggle"><input id="residential-toggle" type="checkbox"><span class="toggle-track"></span><span>只允许家宽节点</span></label></div>
+      <div class="filter-row"><label class="search"><span>⌕</span><input id="search-input" type="search" placeholder="搜索国家、节点或 IP" autocomplete="off"></label><select id="type-filter" aria-label="按 IP 类型筛选"><option value="all">所有类型</option><option value="residential">家宽住宅</option><option value="mobile">移动宽带</option><option value="hosting">机房</option><option value="unknown">未知</option></select><select id="country-filter" aria-label="按国家筛选"><option value="all">所有国家</option></select></div>
+      <div class="table-wrap"><table><thead><tr><th>国家 / 节点</th><th>出口 IP</th><th>IP 类型</th><th>延迟</th><th>速度</th><th></th></tr></thead><tbody id="node-rows"><tr><td colspan="6" class="loading">正在读取节点…</td></tr></tbody></table></div>
+      <div class="table-footer"><span id="list-count">0 个节点</span><span id="source-label">节点来源等待中</span></div>
+    </section>
+    <footer><span>ExitWeave <span id="version"></span></span><span>单活动隧道 · 本机管理面板</span></footer>
+  </main>
+  <dialog id="token-dialog"><form method="dialog" id="token-form"><div class="dialog-mark">EW</div><h2>打开本机工作台</h2><p>输入终端启动 ExitWeave 时显示的管理令牌。</p><label for="token-input">管理令牌</label><input id="token-input" type="password" autocomplete="current-password" required><p id="login-error" class="form-error"></p><div class="dialog-actions"><button class="button primary" value="login">进入面板</button></div></form></dialog>
+  <div id="toast" class="toast" role="status"></div>
+</body>
+</html>
