@@ -311,7 +311,15 @@ async function applyUpdate() {
   }
 }
 
+function proxyAddress(exit) {
+  return (exit.proxy_host || '127.0.0.1') + ':' + exit.port;
+}
+
 function render(data) {
+  if (state.data?.exit?.id !== data.exit?.id) {
+    state.shown = false;
+    $('reveal-button').textContent = '显示凭据';
+  }
   state.data = data;
   state.nodes = data.nodes || [];
   $('version').textContent = 'v' + (data.version || '');
@@ -322,6 +330,7 @@ function render(data) {
     ? '来源：' + data.source + (data.source_stale ? ' · 数据可能已过期' : '') : '节点来源等待中';
   $('refresh-state').textContent = data.refreshing ? '正在刷新…' : '';
   $('residential-toggle').checked = !!data.residential_only;
+  $('proxy-mode').textContent = data.proxy_settings?.remote_enabled ? '允许指定来源远程连接' : '仅服务器内部可用';
   const counts = Object.fromEntries(Object.keys(labels).map((key) => [
     key, state.nodes.filter((node) => node.ip_type === key).length,
   ]));
@@ -350,8 +359,11 @@ function render(data) {
     $('exit-name').textContent = activeExit.hostname || '—';
     $('exit-ip').textContent = (activeExit.ip || '—') + ' · '
       + (labels[activeExit.ip_type] || labels.unknown);
-    $('proxy-address').textContent = '127.0.0.1:' + activeExit.port;
-    if (!state.shown) $('proxy-url').textContent = 'socks5://••••••••@127.0.0.1:' + activeExit.port;
+    $('proxy-address').textContent = proxyAddress(activeExit);
+    if (!state.shown) $('proxy-url').textContent = 'socks5://••••••••@' + proxyAddress(activeExit);
+    $('proxy-help').textContent = activeExit.remote_enabled
+      ? '远程连接使用上方 VPS 地址。仅允许设置中的来源 IP，且需要用户名和密码。请确认 VPS 防火墙已允许该来源访问此 TCP 端口。SOCKS5 本身不加密认证信息，仅支持 TCP。'
+      : '当前代理仅供 VPS 内部使用。需要其他设备连接时，请打开右上角“设置”中的“远程代理”。';
   } else {
     $('current-node').textContent = '未连接';
     $('current-ip').textContent = '等待选择节点';
@@ -455,14 +467,16 @@ $('reveal-button').onclick = async () => {
   if (!state.data?.exit) return;
   if (state.shown) {
     state.shown = false;
-    $('proxy-url').textContent = 'socks5://••••••••@127.0.0.1:' + state.data.exit.port;
+    $('proxy-url').textContent = 'socks5://••••••••@' + proxyAddress(state.data.exit);
     $('reveal-button').textContent = '显示凭据';
     return;
   }
+  const exitId = state.data.exit.id;
   try {
     const credentials = await post('/api/credentials');
+    if (!state.data?.exit || state.data.exit.id !== exitId) return;
     $('proxy-url').textContent = 'socks5://' + encodeURIComponent(credentials.username)
-      + ':' + encodeURIComponent(credentials.password) + '@127.0.0.1:' + state.data.exit.port;
+      + ':' + encodeURIComponent(credentials.password) + '@' + proxyAddress(state.data.exit);
     state.shown = true;
     $('reveal-button').textContent = '隐藏凭据';
   } catch (error) {
@@ -515,6 +529,53 @@ $('utility-menu-button').onclick = (event) => {
 
 $('open-logs-button').onclick = (event) => openUtilityDialog('logs-dialog', event.currentTarget);
 $('open-update-button').onclick = (event) => openUtilityDialog('update-dialog', event.currentTarget);
+$('open-proxy-button').onclick = (event) => {
+  const settings = state.data?.proxy_settings || {};
+  $('proxy-remote-enabled').checked = !!settings.remote_enabled;
+  const pageHost = window.location.hostname;
+  $('proxy-public-host').value = settings.public_host
+    || (pageHost === 'localhost' || pageHost === '127.0.0.1' || pageHost.includes(':') ? '' : pageHost);
+  $('proxy-allowed-sources').value = (settings.allowed_sources || []).join('\n');
+  $('proxy-settings-error').textContent = '';
+  $('proxy-client-ip').textContent = state.data?.client_ip || '未知';
+  openUtilityDialog('proxy-dialog', event.currentTarget);
+};
+$('proxy-use-client-ip').onclick = () => {
+  const address = state.data?.client_ip;
+  if (!address || address.includes(':') || address.startsWith('127.')) {
+    $('proxy-settings-error').textContent = '无法获取可用的公网 IPv4，请手动填写连接设备的公网 IPv4。';
+    return;
+  }
+  $('proxy-allowed-sources').value = address + '/32';
+  $('proxy-settings-error').textContent = '';
+};
+$('proxy-settings-form').onsubmit = async (event) => {
+  event.preventDefault();
+  const action = beginAction('proxy-settings');
+  if (!action) return;
+  const button = $('proxy-save-button');
+  button.disabled = true;
+  button.textContent = '正在保存…';
+  $('proxy-settings-error').textContent = '';
+  try {
+    await post('/api/proxy/settings', {
+      remote_enabled: $('proxy-remote-enabled').checked,
+      public_host: $('proxy-public-host').value.trim(),
+      allowed_sources: $('proxy-allowed-sources').value.trim(),
+    });
+    state.shown = false;
+    $('proxy-url').textContent = '—';
+    $('proxy-dialog').close();
+    await refresh();
+    note('代理设置已保存，当前出口已断开。请重新选择节点连接。');
+  } catch (error) {
+    $('proxy-settings-error').textContent = error.message;
+  } finally {
+    button.disabled = false;
+    button.textContent = '保存设置';
+    finishAction(action);
+  }
+};
 document.querySelectorAll('[data-close-dialog]').forEach((button) => {
   button.onclick = () => $(button.dataset.closeDialog).close();
 });
