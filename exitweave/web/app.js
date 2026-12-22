@@ -131,15 +131,18 @@ function renderRows() {
   const query = $('search-input').value.trim().toLowerCase();
   const type = $('type-filter').value;
   const country = $('country-filter').value;
+  const activeNodeId = state.data?.exit?.node_id;
   const list = state.nodes.filter((node) => (
     (type === 'all' || node.ip_type === type)
     && (country === 'all' || node.country_short === country)
     && [node.hostname, node.country, node.ip].join(' ').toLowerCase().includes(query)
-  ));
+  )).sort((left, right) => Number(right.id === activeNodeId) - Number(left.id === activeNodeId));
   $('list-count').textContent = list.length + ' / ' + state.nodes.length + ' 个节点';
   $('node-rows').innerHTML = list.length ? list.map((node) => (
-    '<tr><td><b>' + esc(node.country || '未知地区') + '</b><small>'
-    + esc(node.hostname) + '</small></td><td><code>' + esc(node.ip)
+    '<tr' + (node.id === activeNodeId ? ' class="active-node-row"' : '') + '><td><b>'
+    + esc(node.country || '未知地区') + '</b><small>' + esc(node.hostname)
+    + (node.id === activeNodeId ? ' · <span class="active-node-badge">当前连接</span>' : '')
+    + '</small></td><td><code>' + esc(node.ip)
     + '</code></td><td><span class="type ' + esc(node.ip_type || 'unknown') + '">'
     + (labels[node.ip_type] || labels.unknown) + '<small>'
     + esc(node.ip_type_confidence || 'low') + ' 置信度</small></span></td><td>'
@@ -473,7 +476,21 @@ $('copy-button').onclick = async () => {
     return;
   }
   try {
-    await navigator.clipboard.writeText($('proxy-url').textContent);
+    const address = $('proxy-url').textContent;
+    try {
+      await navigator.clipboard.writeText(address);
+    } catch {
+      const fallback = document.createElement('textarea');
+      fallback.value = address;
+      fallback.setAttribute('readonly', '');
+      fallback.style.position = 'fixed';
+      fallback.style.left = '-9999px';
+      document.body.appendChild(fallback);
+      fallback.select();
+      const copied = document.execCommand('copy');
+      fallback.remove();
+      if (!copied) throw Error('clipboard copy unavailable');
+    }
     note('SOCKS5 地址已复制到剪贴板');
   } catch {
     note('复制失败，请手动选择地址', true);
