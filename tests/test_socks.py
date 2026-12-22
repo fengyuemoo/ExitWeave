@@ -68,13 +68,14 @@ class SocksProtocolTests(unittest.TestCase):
             self.assertEqual(client.recv(2), b'\x05\xff')
 
     def test_wildcard_listener_requires_source_allowlist(self):
-        with self.assertRaises(ValueError):
-            Socks5Server(self.port, 'user', 'password', lambda: True, host='0.0.0.0')
+        server = Socks5Server(self.port, 'user', 'password', lambda: True, host='0.0.0.0')
+        self.assertFalse(server.restrict_sources)
 
     def test_unlisted_source_is_closed_before_authentication(self):
         self.server.stop()
         self.server = Socks5Server(self.port, 'user', 'password', lambda: True,
-                                   host='0.0.0.0', allowed_sources=['203.0.113.9/32'])
+                                   host='0.0.0.0', allowed_sources=['203.0.113.9/32'],
+                                   restrict_sources=True)
         self.server.start()
         with socket.create_connection(('127.0.0.1', self.port), timeout=2) as client:
             self.assertEqual(client.recv(2), b'')
@@ -82,7 +83,8 @@ class SocksProtocolTests(unittest.TestCase):
     def test_allowed_source_can_relay_through_wildcard_listener(self):
         self.server.stop()
         self.server = Socks5Server(self.port, 'user', 'password', lambda: True,
-                                   host='0.0.0.0', allowed_sources=['127.0.0.1/32'])
+                                   host='0.0.0.0', allowed_sources=['127.0.0.1/32'],
+                                   restrict_sources=True)
         self.server.start()
         self.test_authenticated_tcp_connect_relays_data()
 

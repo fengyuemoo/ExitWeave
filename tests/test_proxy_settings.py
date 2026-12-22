@@ -36,11 +36,10 @@ class ProxySettingsTests(unittest.TestCase):
             for host, sources in [('127.0.0.1', '203.0.113.9'),
                                   ('0.0.0.0', '203.0.113.9'),
                                   ('proxy.example.com:20000', '203.0.113.9'),
-                                  ('proxy.example.com', ''),
                                   ('proxy.example.com', '0.0.0.0/0'),
                                   ('proxy.example.com', '::/0')]:
                 with self.subTest(host=host, sources=sources), self.assertRaises(ValueError):
-                    settings.save(True, host, sources)
+                    settings.save(True, host, sources, True)
                 self.assertFalse(settings.snapshot()['remote_enabled'])
 
     def test_corrupt_settings_prevent_silent_wildcard_listener(self):
@@ -49,6 +48,19 @@ class ProxySettingsTests(unittest.TestCase):
             path.write_text('{bad json', encoding='utf-8')
             with self.assertRaises(ValueError):
                 ProxySettings(path)
+
+    def test_remote_access_can_be_enabled_without_source_ip_limit(self):
+        with tempfile.TemporaryDirectory() as directory:
+            settings = ProxySettings(Path(directory) / 'proxy.json')
+            settings.save(True, 'proxy.example.com', '')
+            self.assertFalse(settings.snapshot()['restrict_sources'])
+            self.assertEqual(settings.snapshot()['allowed_sources'], [])
+
+    def test_source_ip_limit_requires_an_allowed_address(self):
+        with tempfile.TemporaryDirectory() as directory:
+            settings = ProxySettings(Path(directory) / 'proxy.json')
+            with self.assertRaisesRegex(ValueError, '来源限制'):
+                settings.save(True, 'proxy.example.com', '', True)
 
 
 class ProxyIntegrationTests(unittest.TestCase):
@@ -75,7 +87,7 @@ class ProxyIntegrationTests(unittest.TestCase):
             return self.manager.connect('node')
 
     def test_manager_uses_remote_address_and_preserves_authentication(self):
-        self.manager.set_proxy_settings(True, 'proxy.example.com', '203.0.113.9')
+        self.manager.set_proxy_settings(True, 'proxy.example.com', '203.0.113.9', True)
         result = self.connect()
         self.assertEqual(self.manager.socks.host, '0.0.0.0')
         self.assertEqual(result['proxy_host'], 'proxy.example.com')
@@ -84,7 +96,7 @@ class ProxyIntegrationTests(unittest.TestCase):
         with socket.create_connection(('127.0.0.1', result['port']), timeout=2) as client:
             client.sendall(b'\x05\x01\x00')
             self.assertEqual(client.recv(2), b'\x05\xff')
-        self.manager.set_proxy_settings(False, 'proxy.example.com', '203.0.113.9')
+        self.manager.set_proxy_settings(False, 'proxy.example.com', '203.0.113.9', True)
         self.assertIsNone(self.manager.exit)
         self.assertIsNone(self.manager.socks)
         result = self.connect()
@@ -94,7 +106,7 @@ class ProxyIntegrationTests(unittest.TestCase):
         self.connect()
         listener = self.manager.socks
         with self.assertRaises(ValueError):
-            self.manager.set_proxy_settings(True, 'proxy.example.com', '')
+            self.manager.set_proxy_settings(True, 'proxy.example.com', '', True)
         self.assertIs(self.manager.socks, listener)
         self.assertIsNotNone(self.manager.exit)
 
