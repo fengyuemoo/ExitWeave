@@ -19,42 +19,25 @@ ExitWeave 是一个 Python 标准库实现的 Linux VPS 实验项目。它读取
 
 项目的运行目标是 Linux VPS。Windows/macOS 仅可用于开发，不支持真实隧道运行。
 
-## 启动
+## Ubuntu/Debian 一键安装
 
-    sudo apt update && sudo apt install -y openvpn python3
-    git clone <你的 ExitWeave 仓库地址>
-    cd ExitWeave
-    sudo python3 -m exitweave.main
+推荐在 Ubuntu/Debian VPS 上使用仓库根目录的 **install.sh**。脚本会安装依赖、克隆仓库或快进更新 [0m/opt/ExitWeave[0m、运行只读预检、创建仅 root 可读的管理令牌文件，并启动 systemd 服务。它不会连接 VPN 节点，也不会设置开机自启。首次运行前请确认 [0m/opt/ExitWeave[0m 没有不相关文件，并确保 VPS 带外控制台可用。
 
-手动运行且未设置 EXITWEAVE_ADMIN_TOKEN 时，程序会生成并打印一个管理令牌。生产部署建议设置固定令牌，程序只提示令牌已从环境变量加载，不会把它打印到服务日志。令牌可以控制节点刷新、隧道连接和断开，请妥善保管。
+    curl -fsSL https://raw.githubusercontent.com/fengyuemoo/ExitWeave/main/install.sh -o exitweave-install.sh && sudo bash exitweave-install.sh
 
-## VPS 部署准备
+服务启动后，面板仅监听 [0m127.0.0.1:8787[0m。在本地电脑运行下面的命令建立 SSH 本地端口转发，然后访问 [0mhttp://127.0.0.1:8787/[0m。将 [0m用户名[0m 和 [0mVPS地址[0m 换成自己的信息。
 
-仓库提供了 systemd 单元模板和 VPS 预检脚本。先把仓库放到 /opt/ExitWeave，并执行：
+    ssh -L 8787:127.0.0.1:8787 用户名@VPS地址
+
+管理令牌保存在 [0m/etc/exitweave/exitweave.env[0m。在 VPS 上运行 [0msudo cat /etc/exitweave/exitweave.env[0m 查看并复制令牌，只在自己的可信终端中操作，不要发送到聊天或放入公开仓库。安装脚本不会把令牌打印到服务日志。
+
+## 手动预检参考
+
+如果要在安装前单独查看 VPS 环境，可以在已克隆的项目目录运行：
 
     sudo python3 scripts/vps_preflight.py
 
-脚本只读取系统信息，不会改路由或启动隧道。它会检查 Linux、root 权限、OpenVPN、TUN 设备和默认路由。看到当前默认出口与管理连接风险后，再进入手动测试。
-
-生成环境文件和高熵令牌：
-
-    sudo install -d -m 700 /etc/exitweave
-    TOKEN=$(python3 -c 'import secrets; print(secrets.token_urlsafe(32))')
-    printf 'EXITWEAVE_ADMIN_TOKEN=%s\nEXITWEAVE_UI_HOST=127.0.0.1\n' "$TOKEN" | sudo tee /etc/exitweave/exitweave.env >/dev/null
-    sudo chmod 600 /etc/exitweave/exitweave.env
-
-安装并启动服务：
-
-    sudo install -m 644 deploy/exitweave.service /etc/systemd/system/exitweave.service
-    sudo systemctl daemon-reload
-    sudo systemctl start exitweave
-    sudo systemctl status exitweave
-
-首次测试不要马上设置开机自启。确认隧道连接、VPS 默认路由、SSH 和其他服务都正常后，再执行 sudo systemctl enable exitweave。若测试有异常，执行 sudo systemctl stop exitweave；若 OpenVPN 退出后路由没有恢复，请通过 VPS 控制台按测试前记录恢复原路由。
-
-令牌写在 VPS 的 root-only 环境文件中。通过安全方式从该文件取出令牌并登录面板，避免将其复制进共享终端记录。访问面板仍建议使用 SSH 本地端口转发。
-
-初次测试请先确保有 VPS 控制台或其他带外恢复入口。OpenVPN 当前会接受服务器推送的路由，可能改变 VPS 默认路由并中断 SSH。先运行预检，再手动连接一个节点并观察路由、SSH、DNS 和 SOCKS5 流量。若 SSH 中断，通过 VPS 控制台停止服务并恢复网络配置。
+该脚本只读取系统信息，不启动 VPN，也不修改路由。
 
 ## 配置环境变量
 
@@ -73,7 +56,7 @@ ExitWeave 是一个 Python 标准库实现的 Linux VPS 实验项目。它读取
 
 ## 重要网络安全提示
 
-当前隧道配置允许 VPNGate/OpenVPN 推送路由，从而把 VPS 主机默认出口切换到 VPN。该行为可能影响 VPS 上的其他服务和 SSH 会话，也可能在 OpenVPN 断开时造成流量路径变化。项目尚未实现独立网络命名空间、策略路由或 kill switch，因此不能视为具备防泄漏隔离能力。请先在可恢复的测试 VPS 上验证路由行为，并保留带外管理方式。
+当前隧道配置允许 VPNGate/OpenVPN 推送路由，从而把 VPS 主机默认出口切换到 VPN。该行为可能影响 VPS 上的其他服务和 SSH 会话，也可能在 OpenVPN 断开时造成流量路径变化。项目尚未实现独立网络命名空间、策略路由或 kill switch，因此不能视为具备防泄漏隔离能力。首次连接节点前请保留 VPS 控制台等带外恢复入口。连接后检查默认路由、SSH、DNS 和 SOCKS5 流量。若 SSH 中断，通过带外控制台停止服务并恢复网络配置。
 
 面板只通过管理令牌保护。不要把 EXITWEAVE_UI_HOST 改为 0.0.0.0 后直接暴露到公网。生成的 SOCKS5 用户名和密码只会在点击“显示凭据”后通过已认证 API 获取。
 
