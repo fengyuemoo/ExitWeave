@@ -25,7 +25,7 @@ ExitWeave 是一个 Python 标准库实现的 Linux VPS 实验项目。它读取
 
     curl -fsSL https://raw.githubusercontent.com/fengyuemoo/ExitWeave/main/install.sh -o exitweave-install.sh && sudo bash exitweave-install.sh
 
-安装脚本会将面板绑定到 `0.0.0.0:8787`，并在部署结束时显示管理地址和随机管理令牌。请先在 AWS EC2 安全组添加 TCP `8787` 入站规则，来源建议填写你当前的公网 IP（`你的公网IP/32`），避免向所有地址开放。之后在浏览器打开安装脚本输出的地址并输入令牌。
+安装脚本会将面板绑定到 `0.0.0.0:8787`，并在部署结束时显示管理地址和随机管理令牌。请先在 VPS 服务商的防火墙、安全组或网络访问控制中允许 TCP `8787` 入站，来源建议限制为你当前的公网 IP（IPv4 使用 `你的公网IP/32`），避免向所有地址开放。之后在浏览器打开安装脚本输出的地址并输入令牌。
 
 当前面板通过 HTTP 提供服务，没有 TLS 加密。管理令牌和面板流量在公网传输时可能被观察或篡改。请只在可信网络访问，并尽量限制安全组来源；需要公网长期使用时，建议在面板前配置 HTTPS 反向代理。管理令牌也保存在 VPS 的 `/etc/exitweave/exitweave.env`，权限仅 root 可读。安装脚本会在终端显示令牌，请妥善保存，不要分享或上传到仓库。
 

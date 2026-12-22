@@ -113,7 +113,7 @@ printf '请将此令牌保存在安全位置。它不会写入服务日志。\n'
 public_ip="$(python3 - <<'PY' || true
 import urllib.request
 try:
-    with urllib.request.urlopen("https://checkip.amazonaws.com", timeout=5) as response:
+    with urllib.request.urlopen("https://api.ipify.org", timeout=5) as response:
         print(response.read(128).decode("ascii").strip())
 except Exception:
     pass
@@ -125,5 +125,5 @@ else
   printf '管理面板：无法自动识别 VPS 公网 IP，请使用 VPS 公网 IP 访问 http://<VPS公网IP>:%s/\n' "$ui_port"
 fi
 printf '监听地址：%s:%s\n' "$ui_host" "$ui_port"
-printf '请在 AWS 安全组中允许 TCP %s 入站，并将来源限制为你的公网 IP。\n' "$ui_port"
+printf '请在 VPS 服务商防火墙或安全组中允许 TCP %s 入站，并将来源限制为你的公网 IP。\n' "$ui_port"
 printf '注意：当前面板使用 HTTP，公网传输没有 TLS 加密。\n'
