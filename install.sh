@@ -48,10 +48,49 @@ python3 scripts/vps_preflight.py || fail "VPS 预检未通过。请查看上方�
 
 install -d -o root -g root -m 700 "$ENV_DIR"
 if [[ ! -e "$ENV_FILE" ]]; then
-  token="$(python3 -c 'import secrets; print(secrets.token_urlsafe(32))')"
-  umask 077
-  printf 'EXITWEAVE_ADMIN_TOKEN=%s\nEXITWEAVE_UI_HOST=127.0.0.1\n' "$token" > "$ENV_FILE"
+  install -o root -g root -m 600 /dev/null "$ENV_FILE"
 fi
+# Migrate the previous loopback-only installer config while preserving other settings.
+mapfile -t runtime_config < <(python3 - "$ENV_FILE" <<'PY'
+import secrets
+import sys
+from pathlib import Path
+
+path = Path(sys.argv[1])
+lines = path.read_text(encoding="utf-8").splitlines() if path.exists() else []
+values = {}
+for line in lines:
+    if "=" in line and not line.lstrip().startswith("#"):
+        key, value = line.split("=", 1)
+        values[key.strip()] = value.strip().strip("\"'")
+token = values.get("EXITWEAVE_ADMIN_TOKEN", "") or secrets.token_urlsafe(32)
+host = values.get("EXITWEAVE_UI_HOST", "127.0.0.1")
+if host in ("127.0.0.1", "localhost", ""):
+    host = "0.0.0.0"
+updates = {"EXITWEAVE_ADMIN_TOKEN": token, "EXITWEAVE_UI_HOST": host}
+seen = set()
+result = []
+for line in lines:
+    key = line.split("=", 1)[0].strip() if "=" in line and not line.lstrip().startswith("#") else None
+    if key in updates:
+        if key not in seen:
+            result.append(f"{key}={updates[key]}")
+            seen.add(key)
+    else:
+        result.append(line)
+for key, value in updates.items():
+    if key not in seen:
+        result.append(f"{key}={value}")
+path.write_text("\n".join(result).rstrip() + "\n", encoding="utf-8")
+path.chmod(0o600)
+print(token)
+print(host)
+print(values.get("EXITWEAVE_UI_PORT", "8787"))
+PY
+)
+token="${runtime_config[0]}"
+ui_host="${runtime_config[1]}"
+ui_port="${runtime_config[2]}"
 chown root:root "$ENV_FILE"
 chmod 600 "$ENV_FILE"
 
@@ -62,12 +101,29 @@ install -o root -g root -m 644 deploy/exitweave.service "$UNIT_FILE"
 systemctl daemon-reload
 
 if systemctl is-active --quiet exitweave; then
-  printf 'ExitWeave 服务已在运行，未重启。\n'
+  systemctl restart exitweave
 else
   systemctl start exitweave
 fi
 systemctl --no-pager --full status exitweave
 
 printf '\n安装完成。服务尚未设置开机自启，也没有连接 VPN 节点。\n'
-printf '令牌文件：%s（权限仅 root 可读）\n' "$ENV_FILE"
-printf '面板监听：127.0.0.1:8787。请通过 SSH 本地端口转发访问。\n'
+printf '管理令牌：%s\n' "$token"
+printf '请将此令牌保存在安全位置。它不会写入服务日志。\n'
+public_ip="$(python3 - <<'PY' || true
+import urllib.request
+try:
+    with urllib.request.urlopen("https://checkip.amazonaws.com", timeout=5) as response:
+        print(response.read(128).decode("ascii").strip())
+except Exception:
+    pass
+PY
+)"
+if [[ -n "$public_ip" ]]; then
+  printf '管理面板：http://%s:%s/\n' "$public_ip" "$ui_port"
+else
+  printf '管理面板：无法自动识别 VPS 公网 IP，请使用 VPS 公网 IP 访问 http://<VPS公网IP>:%s/\n' "$ui_port"
+fi
+printf '监听地址：%s:%s\n' "$ui_host" "$ui_port"
+printf '请在 AWS 安全组中允许 TCP %s 入站，并将来源限制为你的公网 IP。\n' "$ui_port"
+printf '注意：当前面板使用 HTTP，公网传输没有 TLS 加密。\n'

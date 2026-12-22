@@ -8,7 +8,7 @@ ExitWeave 是一个 Python 标准库实现的 Linux VPS 实验项目。它读取
 - SOCKS5 支持 TCP CONNECT，明确拒绝 UDP ASSOCIATE。
 - IP 类型显示为 residential（家宽住宅线索）、mobile（移动宽带）、hosting（机房）或 unknown（未知）。VPNGate 通常不提供家宽标签，第三方风险数据与 ASN 只能提供线索。普通 ISP ASN 被标为中等置信度住宅线索，无法证明具体线路属于家宽。
 - “只允许家宽”仅接受当前分类为 residential 的节点。分类错误可能导致节点漏选或误选。
-- 面板和 SOCKS5 默认绑定 127.0.0.1。远程管理建议使用 SSH 本地端口转发，例如 ssh -L 8787:127.0.0.1:8787 user@your-vps，然后访问 http://127.0.0.1:8787/。
+- 手动运行时，面板和 SOCKS5 默认绑定 127.0.0.1。安装脚本会将管理面板配置为公网监听，部署完成后显示访问地址和管理令牌。
 
 ## 运行要求
 
@@ -25,11 +25,9 @@ ExitWeave 是一个 Python 标准库实现的 Linux VPS 实验项目。它读取
 
     curl -fsSL https://raw.githubusercontent.com/fengyuemoo/ExitWeave/main/install.sh -o exitweave-install.sh && sudo bash exitweave-install.sh
 
-服务启动后，面板仅监听 `127.0.0.1:8787`。在本地电脑运行下面的命令建立 SSH 本地端口转发，然后访问 `http://127.0.0.1:8787/`。将 `用户名` 和 `VPS地址` 换成自己的信息。
+安装脚本会将面板绑定到 `0.0.0.0:8787`，并在部署结束时显示管理地址和随机管理令牌。请先在 AWS EC2 安全组添加 TCP `8787` 入站规则，来源建议填写你当前的公网 IP（`你的公网IP/32`），避免向所有地址开放。之后在浏览器打开安装脚本输出的地址并输入令牌。
 
-    ssh -L 8787:127.0.0.1:8787 用户名@VPS地址
-
-管理令牌保存在 `/etc/exitweave/exitweave.env`。在 VPS 上运行 `sudo cat /etc/exitweave/exitweave.env` 查看并复制令牌，只在自己的可信终端中操作，不要发送到聊天或放入公开仓库。安装脚本不会把令牌打印到服务日志。
+当前面板通过 HTTP 提供服务，没有 TLS 加密。管理令牌和面板流量在公网传输时可能被观察或篡改。请只在可信网络访问，并尽量限制安全组来源；需要公网长期使用时，建议在面板前配置 HTTPS 反向代理。管理令牌也保存在 VPS 的 `/etc/exitweave/exitweave.env`，权限仅 root 可读。安装脚本会在终端显示令牌，请妥善保存，不要分享或上传到仓库。
 
 ## 手动预检参考
 
@@ -43,7 +41,7 @@ ExitWeave 是一个 Python 标准库实现的 Linux VPS 实验项目。它读取
 
 | 变量 | 默认值 | 用途 |
 | --- | --- | --- |
-| EXITWEAVE_UI_HOST | 127.0.0.1 | 面板监听地址。保持回环并经 SSH 转发访问 |
+| EXITWEAVE_UI_HOST | 127.0.0.1 | 面板监听地址。安装脚本配置为 0.0.0.0，以便从浏览器直连 VPS |
 | EXITWEAVE_UI_PORT | 8787 | 面板端口 |
 | EXITWEAVE_ADMIN_TOKEN | 自动生成 | 固定管理令牌 |
 | EXITWEAVE_PROXY_BASE_PORT | 20000 | SOCKS5 监听端口 |
@@ -58,7 +56,7 @@ ExitWeave 是一个 Python 标准库实现的 Linux VPS 实验项目。它读取
 
 当前隧道配置允许 VPNGate/OpenVPN 推送路由，从而把 VPS 主机默认出口切换到 VPN。该行为可能影响 VPS 上的其他服务和 SSH 会话，也可能在 OpenVPN 断开时造成流量路径变化。项目尚未实现独立网络命名空间、策略路由或 kill switch，因此不能视为具备防泄漏隔离能力。首次连接节点前请保留 VPS 控制台等带外恢复入口。连接后检查默认路由、SSH、DNS 和 SOCKS5 流量。若 SSH 中断，通过带外控制台停止服务并恢复网络配置。
 
-面板只通过管理令牌保护。不要把 EXITWEAVE_UI_HOST 改为 0.0.0.0 后直接暴露到公网。生成的 SOCKS5 用户名和密码只会在点击“显示凭据”后通过已认证 API 获取。
+安装脚本会让管理面板监听公网接口，访问控制依赖管理令牌和 VPS 防火墙。HTTP 面板没有 TLS 加密，安全组应尽量只允许你的公网 IP 访问。SOCKS5 代理仍仅监听本机回环地址。生成的 SOCKS5 用户名和密码只会在点击“显示凭据”后通过已认证 API 获取。
 
 ## 目录
 
