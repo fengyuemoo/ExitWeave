@@ -97,16 +97,19 @@ class ExitWeaveManager:
         if self.residential_only and node.get("ip_type") != "residential":
             raise ValueError("已开启仅家宽筛选，该节点类型不符合条件")
         self.disconnect()
-        self.tunnel.connect(node)
-        port = config.PROXY_BASE_PORT
-        username = "ew" + secrets.token_urlsafe(6).replace("-", "a").replace("_", "b")[:8]
-        password = secrets.token_urlsafe(18)
-        socks = Socks5Server(port, username, password,
-                             tunnel_ready=lambda: self.tunnel.status()["status"] == "up")
+        hostname = str(node.get("hostname") or node_id)
+        self._event(f"正在连接 {hostname}")
         try:
+            self.tunnel.connect(node)
+            port = config.PROXY_BASE_PORT
+            username = "ew" + secrets.token_urlsafe(6).replace("-", "a").replace("_", "b")[:8]
+            password = secrets.token_urlsafe(18)
+            socks = Socks5Server(port, username, password,
+                                 tunnel_ready=lambda: self.tunnel.status()["status"] == "up")
             socks.start()
-        except OSError:
+        except Exception as exc:
             self.tunnel.disconnect()
+            self._event(f"连接 {hostname} 失败：{exc}")
             raise
         with self.lock:
             self.socks = socks
@@ -159,6 +162,7 @@ class ExitWeaveManager:
                 "source": self.source, "source_stale": bool(self.last_refresh and time.time() - self.last_refresh > config.FETCH_INTERVAL * 2),
                 "error": self.error, "nodes": [self._public_node(n) for n in visible],
                 "exit": self._public_exit() if self.exit else None, "events": list(self.events),
+                "tunnel_status": current["status"], "tunnel_log": current.get("log", []),
             }
 
     def credentials(self) -> dict[str, str]:
