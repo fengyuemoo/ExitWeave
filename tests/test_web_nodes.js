@@ -43,3 +43,13 @@ test('connected node is shown first and clearly marked in the directory', () => 
 test('clipboard copy retains a fallback for browsers that reject the Clipboard API', () => {
   assert.ok(app.includes("document.execCommand('copy')"));
 });
+
+test('SOCKS5 address uses the configured VPS host and active port', () => {
+  const start = app.indexOf('function proxyAddress(exit)');
+  const end = app.indexOf('\nfunction render(data)', start);
+  assert.ok(start >= 0 && end > start);
+  const context = {};
+  vm.runInNewContext(app.slice(start, end) +
+    "; result = proxyAddress({ proxy_host: 'proxy.example.com', port: 20000 });", context);
+  assert.equal(context.result, 'proxy.example.com:20000');
+});
