@@ -8,7 +8,7 @@ ExitWeave 是一个 Python 标准库实现的 Linux VPS 实验项目。它读取
 - SOCKS5 支持 TCP CONNECT，明确拒绝 UDP ASSOCIATE。
 - IP 类型显示为 residential（家宽住宅线索）、mobile（移动宽带）、hosting（机房）或 unknown（未知）。VPNGate 通常不提供家宽标签，第三方风险数据与 ASN 只能提供线索。普通 ISP ASN 被标为中等置信度住宅线索，无法证明具体线路属于家宽。
 - “只允许家宽”仅接受当前分类为 residential 的节点。分类错误可能导致节点漏选或误选。
-- 手动运行时，面板和 SOCKS5 默认绑定 127.0.0.1。安装脚本会将管理面板配置为公网监听，部署完成后显示访问地址和管理令牌。
+- 面板由 Linux VPS 运行。SOCKS5 默认只绑定 VPS 回环地址，需在面板中明确开启远程访问并配置来源 IPv4 后才绑定外部接口。
 
 ## 运行要求
 
@@ -26,6 +26,10 @@ ExitWeave 是一个 Python 标准库实现的 Linux VPS 实验项目。它读取
     curl -fsSL https://raw.githubusercontent.com/fengyuemoo/ExitWeave/main/install.sh -o exitweave-install.sh && sudo bash exitweave-install.sh
 
 安装脚本会将面板绑定到 `0.0.0.0:8787`，并在部署结束时显示管理地址和随机管理令牌。请先在 VPS 服务商的防火墙、安全组或网络访问控制中允许 TCP `8787` 入站，来源建议限制为你当前的公网 IP（IPv4 使用 `你的公网IP/32`），避免向所有地址开放。之后在浏览器打开安装脚本输出的地址并输入令牌。
+
+部署后要让其他设备使用 SOCKS5，请先在面板右上角“设置”中打开“远程代理”，确认 VPS 地址，并把连接设备的公网 IPv4 加入允许来源。面板会显示当前访问设备的来源 IP，也可以一键填入。保存后当前隧道会断开，需要重新连接节点。然后在 VPS 服务商的防火墙中允许 TCP `20000`，来源设置为相同的 IPv4。应用本身也会校验来源 IP。面板设置不会修改 Lightsail 防火墙或其他服务商的网络规则。
+
+SOCKS5 用户名和密码会在面板中生成并显示。SOCKS5 本身不加密认证信息和代理数据，请仅在可信网络使用。不要把完整连接地址发给他人。
 
 当前面板通过 HTTP 提供服务，没有 TLS 加密。管理令牌和面板流量在公网传输时可能被观察或篡改。请只在可信网络访问，并尽量限制安全组来源；需要公网长期使用时，建议在面板前配置 HTTPS 反向代理。管理令牌也保存在 VPS 的 `/etc/exitweave/exitweave.env`，权限仅 root 可读。安装脚本会在终端显示令牌，请妥善保存，不要分享或上传到仓库。
 
@@ -57,6 +61,7 @@ ExitWeave 是一个 Python 标准库实现的 Linux VPS 实验项目。它读取
 | EXITWEAVE_UI_PORT | 8787 | 面板端口 |
 | EXITWEAVE_ADMIN_TOKEN | 自动生成 | 固定管理令牌 |
 | EXITWEAVE_PROXY_BASE_PORT | 20000 | SOCKS5 监听端口 |
+| EXITWEAVE_PROXY_PORT_MAX | 60000 | SOCKS5 端口上限 |
 | EXITWEAVE_FETCH_INTERVAL | 600 | 节点自动刷新间隔，单位秒 |
 | EXITWEAVE_RESIDENTIAL_ONLY | 0 | 设置为 1 时默认只显示家宽分类节点 |
 | VPNGATE_API_HTTPS_URL | VPNGate iPhone API | 节点 API 地址 |
@@ -72,7 +77,7 @@ ExitWeave 是一个 Python 标准库实现的 Linux VPS 实验项目。它读取
 
 如果之前按旧版排障步骤创建了 /etc/systemd/system/exitweave.service.d/management-route.conf，它包含写死的网卡和 IP。升级代码后需先检查这个文件，确认只包含旧版 ExitWeave 路由命令，再将它移走或删除，然后运行 sudo systemctl daemon-reload && sudo systemctl restart exitweave。新版本会在每次连接时按 VPS 当前网络自动重建路由，在线代码更新本身不会改写 systemd drop-in。
 
-安装脚本会让管理面板监听公网接口，访问控制依赖管理令牌和 VPS 防火墙。HTTP 面板没有 TLS 加密，安全组应尽量只允许你的公网 IP 访问。SOCKS5 代理仍仅监听本机回环地址。生成的 SOCKS5 用户名和密码只会在点击“显示凭据”后通过已认证 API 获取。
+安装脚本会让管理面板监听公网接口，访问控制依赖管理令牌和 VPS 防火墙。HTTP 面板没有 TLS 加密，安全组应尽量只允许你的公网 IP 访问。SOCKS5 默认仍只监听 VPS 本机回环地址。开启远程访问后，它会绑定 IPv4 外部接口，但只接受配置中允许的来源网段和正确的 SOCKS5 用户名密码。不要将来源配置为 `0.0.0.0/0`。这项应用层限制不能替代服务商防火墙规则。生成的 SOCKS5 用户名和密码只会在点击“显示凭据”后通过已认证 API 获取。
 
 ## 目录
 
