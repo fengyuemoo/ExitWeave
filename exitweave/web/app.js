@@ -4,6 +4,7 @@ const state = {
   data: null,
   shown: false,
   dialogOpener: null,
+  pendingAction: null,
 };
 
 const $ = (id) => document.getElementById(id);
@@ -89,6 +90,34 @@ function note(message, bad = false) {
   if (document.querySelector('.utility-dialog[open]')) showToast(message, bad);
 }
 
+function syncActionButtons() {
+  const pending = state.pendingAction;
+  const activeExit = state.data?.exit;
+  const refreshButton = $('refresh-button');
+  refreshButton.disabled = pending?.type === 'refresh';
+  refreshButton.textContent = pending?.type === 'refresh' ? '正在刷新…' : '刷新节点';
+
+  const disconnectButton = $('disconnect-button');
+  disconnectButton.disabled = !activeExit || pending?.type === 'disconnect';
+  disconnectButton.textContent = pending?.type === 'disconnect' ? '正在断开…' : '断开出口';
+}
+
+function beginAction(type, nodeId = '') {
+  if (state.pendingAction) return null;
+  const action = { type, nodeId };
+  state.pendingAction = action;
+  syncActionButtons();
+  if (type === 'connect') renderRows();
+  return action;
+}
+
+function finishAction(action) {
+  if (state.pendingAction !== action) return;
+  state.pendingAction = null;
+  syncActionButtons();
+  if (action.type === 'connect') renderRows();
+}
+
 function esc(value) {
   return String(value ?? '').replace(/[&<>\"]/g, (character) => ({
     '&': '&amp;',
@@ -117,8 +146,9 @@ function renderRows() {
     + (node.ping > 0 ? Math.round(node.ping) + ' ms' : '—') + '</td><td>'
     + ((node.speed || 0) >= 1e6 ? Math.round(node.speed / 1e6) + ' Mbps' : '—')
     + '</td><td><button class="button primary small connect" data-id="'
-    + esc(node.id) + '" ' + (!state.data?.platform_supported ? 'disabled' : '')
-    + '>连接</button></td></tr>'
+    + esc(node.id) + '" ' + ((!state.data?.platform_supported || state.pendingAction?.type === 'connect') ? 'disabled' : '')
+    + '>' + (state.pendingAction?.type === 'connect' && state.pendingAction.nodeId === node.id
+      ? '正在连接…' : '连接') + '</button></td></tr>'
   )).join('') : '<tr><td colspan="6" class="loading">没有符合条件的节点</td></tr>';
   document.querySelectorAll('.connect').forEach((button) => {
     button.onclick = () => connect(button.dataset.id);
@@ -193,7 +223,9 @@ function renderUpdate(data) {
   const target = task.target_commit ? task.target_commit.slice(0, 7) : '';
   const reloadAfterUpdate = sessionStorage.getItem('exitweave-update-reload') === '1';
   detailElement.textContent = update.ok
-    ? '当前 ' + current + ' · 最新 ' + latest + (update.latest_message ? ' · ' + update.latest_message : '')
+    ? '应用版本 v' + (update.current_version || '未知') + ' · 当前提交 ' + current
+      + ' · 最新提交 ' + latest
+      + (update.latest_message ? ' · 提交说明 ' + update.latest_message : '')
     : target ? '目标提交 ' + target : '';
   if (task.state === 'failed') sessionStorage.removeItem('exitweave-update-reload');
   if (task.state === 'idle' && reloadAfterUpdate) {
@@ -204,15 +236,19 @@ function renderUpdate(data) {
     sessionStorage.removeItem('exitweave-update-reload');
     setTimeout(() => window.location.reload(), 1200);
   }
-  checkButton.disabled = taskRunning;
+  checkButton.disabled = taskRunning || state.pendingAction?.type === 'check-update';
+  checkButton.textContent = state.pendingAction?.type === 'check-update' ? '正在检查…' : '检查更新';
   applyButton.disabled = taskRunning || !update.ok || !update.update_available
-    || !update.can_update || !update.latest_commit;
+    || !update.can_update || !update.latest_commit
+    || state.pendingAction?.type === 'apply-update';
+  applyButton.textContent = taskRunning ? '更新中…'
+    : state.pendingAction?.type === 'apply-update' ? '正在启动更新…' : '立即更新';
 }
 
 async function checkUpdate() {
-  const button = $('update-check-button');
-  button.disabled = true;
-  button.textContent = '检查中…';
+  const action = beginAction('check-update');
+  if (!action) return;
+  renderUpdate(state.data?.update);
   try {
     const data = await req('/api/update/check');
     state.data = { ...(state.data || {}), update: data };
@@ -221,8 +257,8 @@ async function checkUpdate() {
   } catch (error) {
     note(error.message, true);
   } finally {
-    button.textContent = '检查更新';
-    if (!state.data?.update?.task_status?.running) button.disabled = false;
+    finishAction(action);
+    renderUpdate(state.data?.update);
   }
 }
 
@@ -234,8 +270,9 @@ async function applyUpdate() {
     return;
   }
   if (!window.confirm('更新会拉取 GitHub main 分支并重启 ExitWeave 服务。活动中的 VPN 和 SOCKS5 出口会断开，确定继续吗？')) return;
-  const button = $('update-apply-button');
-  button.disabled = true;
+  const action = beginAction('apply-update');
+  if (!action) return;
+  renderUpdate(update);
   sessionStorage.setItem('exitweave-update-reload', '1');
   try {
     const result = await post('/api/update/apply', { commit });
@@ -251,7 +288,6 @@ async function applyUpdate() {
   } catch (error) {
     if (error.status >= 400 && error.status < 500) {
       sessionStorage.removeItem('exitweave-update-reload');
-      button.disabled = false;
       note(error.message, true);
       return;
     }
@@ -266,6 +302,9 @@ async function applyUpdate() {
     };
     renderUpdate(state.data.update);
     note('更新请求连接中断，面板会继续确认更新状态。');
+  } finally {
+    finishAction(action);
+    renderUpdate(state.data?.update);
   }
 }
 
@@ -298,7 +337,6 @@ function render(data) {
   const activeExit = data.exit;
   $('empty-exit').classList.toggle('hidden', !!activeExit);
   $('active-exit').classList.toggle('hidden', !activeExit);
-  $('disconnect-button').disabled = !activeExit;
   $('connection-pill').textContent = activeExit ? '出口已连接' : '尚未连接';
   $('connection-pill').className = 'pill ' + (activeExit ? 'good' : 'muted');
   if (activeExit) {
@@ -324,6 +362,7 @@ function render(data) {
   renderRows();
   renderLogs(data);
   renderUpdate(data.update);
+  syncActionButtons();
 }
 
 async function refresh() {
@@ -340,6 +379,8 @@ async function refresh() {
 }
 
 async function connect(id) {
+  const action = beginAction('connect', id);
+  if (!action) return;
   try {
     await post('/api/connect', { node_id: id });
     state.shown = false;
@@ -347,6 +388,8 @@ async function connect(id) {
     note('出口连接成功。凭据默认隐藏，可按需显示。');
   } catch (error) {
     note(error.message, true);
+  } finally {
+    finishAction(action);
   }
 }
 
@@ -365,20 +408,30 @@ $('token-form').onsubmit = async (event) => {
 };
 
 $('refresh-button').onclick = async () => {
+  const action = beginAction('refresh');
+  if (!action) return;
   try {
     await post('/api/refresh');
     await refresh();
+    note('节点刷新完成');
   } catch (error) {
     note(error.message, true);
+  } finally {
+    finishAction(action);
   }
 };
 
 $('disconnect-button').onclick = async () => {
+  const action = beginAction('disconnect');
+  if (!action) return;
   try {
     await post('/api/disconnect');
     await refresh();
+    note('出口已断开');
   } catch (error) {
     note(error.message, true);
+  } finally {
+    finishAction(action);
   }
 };
 
