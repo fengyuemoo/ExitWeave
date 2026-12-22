@@ -3,6 +3,7 @@ const state = {
   nodes: [],
   data: null,
   shown: false,
+  dialogOpener: null,
 };
 
 const $ = (id) => document.getElementById(id);
@@ -38,10 +39,41 @@ const post = (path, body = {}) => req(path, {
   body: JSON.stringify(body),
 });
 
+function closeUtilityDialogs() {
+  document.querySelectorAll('.utility-dialog[open]').forEach((dialog) => dialog.close());
+}
+
+function closeUtilityMenu(restoreFocus = false) {
+  const button = $('utility-menu-button');
+  const menu = $('utility-menu-list');
+  menu.classList.add('hidden');
+  button.setAttribute('aria-expanded', 'false');
+  if (restoreFocus) button.focus();
+}
+
+function openUtilityDialog(id, opener) {
+  closeUtilityMenu();
+  closeUtilityDialogs();
+  state.dialogOpener = opener || document.activeElement;
+  const dialog = $(id);
+  if (!dialog.open) dialog.showModal();
+}
+
 function login(message = '') {
+  closeUtilityMenu();
+  closeUtilityDialogs();
   $('login-error').textContent = message;
   const dialog = $('token-dialog');
   if (!dialog.open) dialog.showModal();
+}
+
+function showToast(message, bad = false) {
+  const toast = $('toast');
+  toast.textContent = message;
+  toast.classList.toggle('bad', bad);
+  toast.classList.add('visible');
+  clearTimeout(showToast.timer);
+  showToast.timer = setTimeout(() => toast.classList.remove('visible'), 5000);
 }
 
 function note(message, bad = false) {
@@ -50,6 +82,7 @@ function note(message, bad = false) {
   element.classList.toggle('bad', bad);
   element.classList.remove('hidden');
   setTimeout(() => element.classList.add('hidden'), 5000);
+  if (document.querySelector('.utility-dialog[open]')) showToast(message, bad);
 }
 
 function esc(value) {
@@ -366,6 +399,40 @@ $('copy-button').onclick = async () => {
 
 $('update-check-button').onclick = checkUpdate;
 $('update-apply-button').onclick = applyUpdate;
+
+$('utility-menu-button').onclick = (event) => {
+  event.stopPropagation();
+  const button = $('utility-menu-button');
+  const menu = $('utility-menu-list');
+  const isOpen = !menu.classList.contains('hidden');
+  if (isOpen) closeUtilityMenu(true);
+  else {
+    menu.classList.remove('hidden');
+    button.setAttribute('aria-expanded', 'true');
+    menu.querySelector('[role="menuitem"]').focus();
+  }
+};
+
+$('open-logs-button').onclick = (event) => openUtilityDialog('logs-dialog', event.currentTarget);
+$('open-update-button').onclick = (event) => openUtilityDialog('update-dialog', event.currentTarget);
+document.querySelectorAll('[data-close-dialog]').forEach((button) => {
+  button.onclick = () => $(button.dataset.closeDialog).close();
+});
+document.querySelectorAll('.utility-dialog').forEach((dialog) => {
+  dialog.addEventListener('close', () => {
+    const opener = state.dialogOpener;
+    state.dialogOpener = null;
+    if (opener && document.contains(opener)) opener.focus();
+  });
+});
+document.addEventListener('click', (event) => {
+  if (!event.target.closest('.utility-menu')) closeUtilityMenu();
+});
+document.addEventListener('keydown', (event) => {
+  if (event.key === 'Escape' && !$('utility-menu-list').classList.contains('hidden')) {
+    closeUtilityMenu(true);
+  }
+});
 
 if (state.token) refresh();
 else login();
