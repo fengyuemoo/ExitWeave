@@ -31,12 +31,18 @@ def main() -> int:
     signal.signal(signal.SIGINT, stop_server)
     signal.signal(signal.SIGTERM, stop_server)
     print("ExitWeave 已启动")
-    print(f"管理面板：http://{config.UI_HOST}:{config.UI_PORT}/")
+    if config.UI_HOST in ("0.0.0.0", "::"):
+        print(f"管理面板监听：http://{config.UI_HOST}:{config.UI_PORT}/（安装脚本会输出公网访问地址）")
+    else:
+        print(f"管理面板：http://{config.UI_HOST}:{config.UI_PORT}/")
     if config.ADMIN_TOKEN:
         print("管理令牌：已从 EXITWEAVE_ADMIN_TOKEN 环境变量加载，不会写入服务日志。")
     else:
         print(f"管理令牌：{token}")
-    print("远程使用建议通过 SSH 本地端口转发访问，令牌请勿分享。")
+    if config.UI_HOST in ("0.0.0.0", "::"):
+        print("面板正在公网接口监听。HTTP 没有 TLS 加密，请限制防火墙来源并勿在不可信网络输入令牌。")
+    else:
+        print("远程管理可通过 SSH 本地端口转发访问。令牌请勿分享。")
     manager.start()
     try:
         server.serve_forever(poll_interval=0.5)
