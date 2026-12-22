@@ -35,7 +35,22 @@ fi
 
 export DEBIAN_FRONTEND=noninteractive
 apt-get update
-apt-get install -y git python3 openvpn iproute2 ca-certificates
+apt-get install -y git python3 openvpn iproute2 ca-certificates curl certbot
+
+# Install sing-box from its official APT repository.
+install -d -m 755 /etc/apt/keyrings
+curl -fsSL https://sing-box.app/gpg.key -o /etc/apt/keyrings/sagernet.asc
+chmod a+r /etc/apt/keyrings/sagernet.asc
+cat > /etc/apt/sources.list.d/sagernet.sources <<'EOF'
+Types: deb
+URIs: https://deb.sagernet.org/
+Suites: *
+Components: *
+Enabled: yes
+Signed-By: /etc/apt/keyrings/sagernet.asc
+EOF
+apt-get update
+apt-get install -y sing-box
 
 if [[ -d "$INSTALL_DIR/.git" ]]; then
   git -C "$INSTALL_DIR" pull --ff-only origin main
@@ -106,6 +121,14 @@ else
   systemctl start exitweave
 fi
 systemctl enable exitweave
+
+# Refresh in-memory TLS certificates after Certbot renews them.
+install -d -m 755 /etc/letsencrypt/renewal-hooks/deploy
+cat > /etc/letsencrypt/renewal-hooks/deploy/exitweave-restart <<'EOF'
+#!/bin/sh
+systemctl restart exitweave.service
+EOF
+chmod 755 /etc/letsencrypt/renewal-hooks/deploy/exitweave-restart
 systemctl --no-pager --full status exitweave
 
 printf '\n安装完成。服务已设置开机自启，没有连接 VPN 节点。\n'
