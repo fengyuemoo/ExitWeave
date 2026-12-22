@@ -17,6 +17,7 @@ from pathlib import Path
 from typing import Any
 
 from . import config
+from .management_route import configure as configure_management_route
 
 
 class TunnelError(RuntimeError):
@@ -61,6 +62,10 @@ class TunnelManager:
         if not node.get("config"):
             raise TunnelError("节点缺少 OpenVPN 配置")
         self.disconnect()
+        try:
+            configure_management_route()
+        except (OSError, subprocess.CalledProcessError, RuntimeError, ValueError) as exc:
+            raise TunnelError(f"无法保护 VPS 管理流量，已取消连接：{exc}") from exc
         fd, path = tempfile.mkstemp(prefix="exitweave-", suffix=".ovpn", dir=config.DATA_DIR)
         self._config_path = Path(path)
         try:
