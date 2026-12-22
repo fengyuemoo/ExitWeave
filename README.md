@@ -21,15 +21,15 @@ ExitWeave 是一个 Python 标准库实现的 Linux VPS 实验项目。它读取
 
 ## Ubuntu/Debian 一键安装
 
-推荐在 Ubuntu/Debian VPS 上使用仓库根目录的 **install.sh**。脚本会安装依赖、克隆仓库或快进更新 [0m/opt/ExitWeave[0m、运行只读预检、创建仅 root 可读的管理令牌文件，并启动 systemd 服务。它不会连接 VPN 节点，也不会设置开机自启。首次运行前请确认 [0m/opt/ExitWeave[0m 没有不相关文件，并确保 VPS 带外控制台可用。
+推荐在 Ubuntu/Debian VPS 上使用仓库根目录的 **install.sh**。脚本会安装依赖、克隆仓库或快进更新 `/opt/ExitWeave`、运行只读预检、创建仅 root 可读的管理令牌文件，并启动 systemd 服务。它不会连接 VPN 节点，也不会设置开机自启。首次运行前请确认 `/opt/ExitWeave` 没有不相关文件，并确保 VPS 带外控制台可用。
 
     curl -fsSL https://raw.githubusercontent.com/fengyuemoo/ExitWeave/main/install.sh -o exitweave-install.sh && sudo bash exitweave-install.sh
 
-服务启动后，面板仅监听 [0m127.0.0.1:8787[0m。在本地电脑运行下面的命令建立 SSH 本地端口转发，然后访问 [0mhttp://127.0.0.1:8787/[0m。将 [0m用户名[0m 和 [0mVPS地址[0m 换成自己的信息。
+服务启动后，面板仅监听 `127.0.0.1:8787`。在本地电脑运行下面的命令建立 SSH 本地端口转发，然后访问 `http://127.0.0.1:8787/`。将 `用户名` 和 `VPS地址` 换成自己的信息。
 
     ssh -L 8787:127.0.0.1:8787 用户名@VPS地址
 
-管理令牌保存在 [0m/etc/exitweave/exitweave.env[0m。在 VPS 上运行 [0msudo cat /etc/exitweave/exitweave.env[0m 查看并复制令牌，只在自己的可信终端中操作，不要发送到聊天或放入公开仓库。安装脚本不会把令牌打印到服务日志。
+管理令牌保存在 `/etc/exitweave/exitweave.env`。在 VPS 上运行 `sudo cat /etc/exitweave/exitweave.env` 查看并复制令牌，只在自己的可信终端中操作，不要发送到聊天或放入公开仓库。安装脚本不会把令牌打印到服务日志。
 
 ## 手动预检参考
 
