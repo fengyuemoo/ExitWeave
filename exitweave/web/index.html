@@ -31,6 +31,14 @@
         <p class="quiet">本机监听地址为 127.0.0.1。远程使用请通过 SSH 本地端口转发连接 VPS。当前版本支持 TCP CONNECT，不支持 UDP ASSOCIATE。</p>
       </div>
     </section>
+    <section class="panel logs-panel" aria-labelledby="logs-heading">
+      <div class="section-heading"><div><p class="eyebrow">诊断信息</p><h2 id="logs-heading">连接日志</h2></div><span id="tunnel-state" class="pill muted">隧道未连接</span></div>
+      <p class="quiet">显示 ExitWeave 事件和最近的 OpenVPN 输出。日志保存在内存中，服务重启后会清空。</p>
+      <div class="log-columns">
+        <div><h3>ExitWeave 事件</h3><ol id="event-log" class="log-list"><li class="log-empty">暂无事件</li></ol></div>
+        <div><h3>OpenVPN 输出</h3><pre id="openvpn-log" class="log-output">暂无 OpenVPN 输出</pre></div>
+      </div>
+    </section>
     <section class="panel nodes-panel">
       <div class="section-heading"><div><p class="eyebrow">出口目录</p><h2>VPNGate 节点 <span id="refresh-state" class="refresh-state"></span></h2></div><label class="toggle"><input id="residential-toggle" type="checkbox"><span class="toggle-track"></span><span>只允许家宽节点</span></label></div>
       <div class="filter-row"><label class="search"><span>⌕</span><input id="search-input" type="search" placeholder="搜索国家、节点或 IP" autocomplete="off"></label><select id="type-filter" aria-label="按 IP 类型筛选"><option value="all">所有类型</option><option value="residential">家宽住宅</option><option value="mobile">移动宽带</option><option value="hosting">机房</option><option value="unknown">未知</option></select><select id="country-filter" aria-label="按国家筛选"><option value="all">所有国家</option></select></div>
