@@ -21,7 +21,7 @@ ExitWeave 是一个 Python 标准库实现的 Linux VPS 实验项目。它读取
 
 ## Ubuntu/Debian 一键安装
 
-推荐在 Ubuntu/Debian VPS 上使用仓库根目录的 **install.sh**。脚本会安装依赖、克隆仓库或快进更新 `/opt/ExitWeave`、运行只读预检、创建仅 root 可读的管理令牌文件，并启动 systemd 服务。它不会连接 VPN 节点，也不会设置开机自启。首次运行前请确认 `/opt/ExitWeave` 没有不相关文件，并确保 VPS 带外控制台可用。
+推荐在 Ubuntu/Debian VPS 上使用仓库根目录的 **install.sh**。脚本会安装依赖、克隆仓库或快进更新 `/opt/ExitWeave`、运行只读预检、创建仅 root 可读的管理令牌文件，并启用和启动 systemd 服务。它不会连接 VPN 节点。首次运行前请确认 `/opt/ExitWeave` 没有不相关文件，并确保 VPS 带外控制台可用。
 
     curl -fsSL https://raw.githubusercontent.com/fengyuemoo/ExitWeave/main/install.sh -o exitweave-install.sh && sudo bash exitweave-install.sh
 
@@ -66,7 +66,11 @@ ExitWeave 是一个 Python 标准库实现的 Linux VPS 实验项目。它读取
 
 ## 重要网络安全提示
 
-当前隧道配置允许 VPNGate/OpenVPN 推送路由，从而把 VPS 主机默认出口切换到 VPN。该行为可能影响 VPS 上的其他服务和 SSH 会话，也可能在 OpenVPN 断开时造成流量路径变化。项目尚未实现独立网络命名空间、策略路由或 kill switch，因此不能视为具备防泄漏隔离能力。首次连接节点前请保留 VPS 控制台等带外恢复入口。连接后检查默认路由、SSH、DNS 和 SOCKS5 流量。若 SSH 中断，通过带外控制台停止服务并恢复网络配置。
+当前隧道配置允许 VPNGate/OpenVPN 推送路由，从而把 VPS 主机默认出口切换到 VPN。每次点击连接前，ExitWeave 会重新读取当前 IPv4 出口网卡、地址、网段和网关，并建立源地址策略路由，让使用该 IPv4 地址的 VPS 管理流量继续走原网络。路由验证失败时会取消 VPN 连接。它适用于常见的单 IPv4 出口 Ubuntu/Debian VPS，可以适应网卡名、私网地址、网段或网关变化，不要求手工把这些值写入项目配置。
+
+这项管理路由保护不能保证 VPN 节点自身可用，也不等于完整的网络隔离或 kill switch。VPS 上其他服务如果通过不同源地址发起流量，仍可能跟随 VPN 路由。当前保护只处理 IPv4 单出口场景，不接管 IPv6、多出口策略路由或用户自定义策略。连接前应断开其他 VPN，并保留 VPS 控制台等带外恢复入口。路由表 18787 和规则优先级 100 由该功能保留，如果系统已有冲突规则，连接会停止并显示错误。
+
+如果之前按旧版排障步骤创建了 /etc/systemd/system/exitweave.service.d/management-route.conf，它包含写死的网卡和 IP。升级代码后需先检查这个文件，确认只包含旧版 ExitWeave 路由命令，再将它移走或删除，然后运行 sudo systemctl daemon-reload && sudo systemctl restart exitweave。新版本会在每次连接时按 VPS 当前网络自动重建路由，在线代码更新本身不会改写 systemd drop-in。
 
 安装脚本会让管理面板监听公网接口，访问控制依赖管理令牌和 VPS 防火墙。HTTP 面板没有 TLS 加密，安全组应尽量只允许你的公网 IP 访问。SOCKS5 代理仍仅监听本机回环地址。生成的 SOCKS5 用户名和密码只会在点击“显示凭据”后通过已认证 API 获取。
 
@@ -82,6 +86,7 @@ ExitWeave 是一个 Python 标准库实现的 Linux VPS 实验项目。它读取
     exitweave/web/            中文管理界面
     tests/                    标准库单元与协议测试
     deploy/                    systemd 单元模板
+    exitweave/management_route.py 连接前自动保护 VPS 管理流量路由
     scripts/                   VPS 只读预检工具
 
 ## 本地测试

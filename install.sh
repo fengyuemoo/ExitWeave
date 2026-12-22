@@ -105,9 +105,10 @@ if systemctl is-active --quiet exitweave; then
 else
   systemctl start exitweave
 fi
+systemctl enable exitweave
 systemctl --no-pager --full status exitweave
 
-printf '\n安装完成。服务尚未设置开机自启，也没有连接 VPN 节点。\n'
+printf '\n安装完成。服务已设置开机自启，没有连接 VPN 节点。\n'
 printf '管理令牌：%s\n' "$token"
 printf '请将此令牌保存在安全位置。它不会写入服务日志。\n'
 public_ip="$(python3 - <<'PY' || true
