@@ -30,7 +30,11 @@ async function req(path, options = {}) {
     login('令牌无效或已失效');
     throw Error(data.error || '需要管理令牌');
   }
-  if (!response.ok) throw Error(data.error || ('请求失败（' + response.status + '）'));
+  if (!response.ok) {
+    const error = Error(data.error || ('请求失败（' + response.status + '）'));
+    error.status = response.status;
+    throw error;
+  }
   return data;
 }
 
@@ -192,6 +196,9 @@ function renderUpdate(data) {
     ? '当前 ' + current + ' · 最新 ' + latest + (update.latest_message ? ' · ' + update.latest_message : '')
     : target ? '目标提交 ' + target : '';
   if (task.state === 'failed') sessionStorage.removeItem('exitweave-update-reload');
+  if (task.state === 'idle' && reloadAfterUpdate) {
+    sessionStorage.removeItem('exitweave-update-reload');
+  }
   if (task.state === 'succeeded' && reloadAfterUpdate) {
     messageElement.textContent = message + ' 页面即将重新加载。';
     sessionStorage.removeItem('exitweave-update-reload');
@@ -242,9 +249,23 @@ async function applyUpdate() {
     renderUpdate(state.data.update);
     note(task.message);
   } catch (error) {
-    sessionStorage.removeItem('exitweave-update-reload');
-    button.disabled = false;
-    note(error.message, true);
+    if (error.status >= 400 && error.status < 500) {
+      sessionStorage.removeItem('exitweave-update-reload');
+      button.disabled = false;
+      note(error.message, true);
+      return;
+    }
+    state.data.update = {
+      ...update,
+      task_status: {
+        state: 'queued',
+        running: true,
+        message: '更新请求连接中断，正在确认任务状态。',
+        target_commit: commit,
+      },
+    };
+    renderUpdate(state.data.update);
+    note('更新请求连接中断，面板会继续确认更新状态。');
   }
 }
 
