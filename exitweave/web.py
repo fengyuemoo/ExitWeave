@@ -58,7 +58,7 @@ def make_handler(manager: ExitWeaveManager, token: str) -> type[BaseHTTPRequestH
             path = urlsplit(self.path).path
             if path == "/api/status":
                 if self._authorized():
-                    self._json(200, manager.snapshot())
+                    self._json(200, {**manager.snapshot(), 'client_ip': self.client_address[0]})
                 return
             if path == "/api/update/check":
                 if self._authorized():
@@ -102,6 +102,10 @@ def make_handler(manager: ExitWeaveManager, token: str) -> type[BaseHTTPRequestH
                         raise ValueError("residential_only 必须为布尔值")
                     manager.set_residential_only(body["residential_only"])
                     result = {"ok": True}
+                elif path == '/api/proxy/settings':
+                    result = {'ok': True, 'proxy_settings': manager.set_proxy_settings(
+                        body.get('remote_enabled'), body.get('public_host', ''),
+                        body.get('allowed_sources', ''))}
                 elif path == "/api/connect":
                     result = {"ok": True, "exit": manager.connect(str(body.get("node_id", "")))}
                 elif path == "/api/disconnect":

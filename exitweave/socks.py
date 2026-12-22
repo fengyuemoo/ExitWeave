@@ -37,7 +37,7 @@ def _relay(left: socket.socket, right: socket.socket) -> None:
                 if not data:
                     return
                 target.sendall(data)
-    except OSError:
+    except (OSError, ValueError):
         return
     finally:
         for sock in sockets:
@@ -49,25 +49,54 @@ def _relay(left: socket.socket, right: socket.socket) -> None:
 
 
 class Socks5Server:
-    """每个进程仅暴露一个 localhost SOCKS5 端口和一组认证凭据。"""
+    """单个认证 SOCKS5 监听器，远程访问按来源 IPv4 网段限制。"""
     def __init__(self, port: int, username: str, password: str,
-                 tunnel_ready: Callable[[], bool], host: str = "127.0.0.1") -> None:
+                 tunnel_ready: Callable[[], bool], host: str = "127.0.0.1",
+                 allowed_sources: list[str] | None = None) -> None:
         self.port = port
         self.username = username.encode("utf-8")
         self.password = password.encode("utf-8")
         self.tunnel_ready = tunnel_ready
         self.host = host
+        if host != '127.0.0.1' and not allowed_sources:
+            raise ValueError('远程 SOCKS5 监听必须配置允许来源')
+        self.allowed_sources = tuple(ipaddress.IPv4Network(item) for item in
+                                     (allowed_sources if allowed_sources is not None else ['127.0.0.0/8']))
+        self._clients: set[socket.socket] = set()
+        self._clients_lock = threading.Lock()
+        self._stopping = threading.Event()
         self._server: socketserver.ThreadingTCPServer | None = None
         self._thread: threading.Thread | None = None
 
     def start(self) -> None:
         owner = self
+        self._stopping.clear()
+
+        class Server(socketserver.ThreadingTCPServer):
+            allow_reuse_address = True
+            daemon_threads = True
+
+            def verify_request(self, request: socket.socket, client_address: tuple) -> bool:
+                address = ipaddress.IPv4Address(client_address[0])
+                return any(address in net for net in owner.allowed_sources)
 
         class Handler(socketserver.BaseRequestHandler):
+            def setup(self) -> None:
+                with owner._clients_lock:
+                    if owner._stopping.is_set():
+                        self.request.close()
+                    else:
+                        owner._clients.add(self.request)
+
+            def finish(self) -> None:
+                with owner._clients_lock:
+                    owner._clients.discard(self.request)
+
             def handle(self) -> None:
                 client: socket.socket = self.request
-                client.settimeout(20)
+                upstream = None
                 try:
+                    client.settimeout(20)
                     version, count = _read_exact(client, 2)
                     methods = _read_exact(client, count)
                     if version != 5 or 2 not in methods:
@@ -113,15 +142,26 @@ class Socks5Server:
                     _relay(client, upstream)
                 except (OSError, ValueError, UnicodeError, ConnectionError):
                     return
+                finally:
+                    if upstream is not None:
+                        upstream.close()
 
-        self._server = socketserver.ThreadingTCPServer((self.host, self.port), Handler, bind_and_activate=True)
-        self._server.daemon_threads = True
+        self._server = Server((self.host, self.port), Handler, bind_and_activate=True)
         self._thread = threading.Thread(target=self._server.serve_forever, daemon=True)
         self._thread.start()
 
     def stop(self) -> None:
+        self._stopping.set()
         server, self._server = self._server, None
         if server:
             server.shutdown()
+            with self._clients_lock:
+                for client in self._clients:
+                    try:
+                        client.shutdown(socket.SHUT_RDWR)
+                    except OSError:
+                        pass
+                    client.close()
+                self._clients.clear()
             server.server_close()
 

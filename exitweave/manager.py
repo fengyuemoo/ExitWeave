@@ -9,6 +9,7 @@ from typing import Any
 
 from . import config, nodes
 from .socks import Socks5Server
+from .proxy_settings import ProxySettings
 from .tunnel import TunnelManager
 from .update import UpdateManager
 
@@ -16,6 +17,8 @@ from .update import UpdateManager
 class ExitWeaveManager:
     def __init__(self) -> None:
         self.lock = threading.RLock()
+        self._connection_lock = threading.RLock()
+        self.proxy_settings = ProxySettings(config.DATA_DIR / 'proxy-settings.json')
         self.tunnel = TunnelManager()
         self.nodes: list[dict[str, Any]] = []
         self.residential_only = config.RESIDENTIAL_ONLY
@@ -95,6 +98,10 @@ class ExitWeaveManager:
         return node
 
     def connect(self, node_id: str) -> dict[str, Any]:
+        with self._connection_lock:
+            return self._connect(node_id)
+
+    def _connect(self, node_id: str) -> dict[str, Any]:
         node = self.classify_one(node_id)
         if self.residential_only and node.get("ip_type") != "residential":
             raise ValueError("已开启仅家宽筛选，该节点类型不符合条件")
@@ -106,8 +113,11 @@ class ExitWeaveManager:
             port = config.PROXY_BASE_PORT
             username = "ew" + secrets.token_urlsafe(6).replace("-", "a").replace("_", "b")[:8]
             password = secrets.token_urlsafe(18)
+            proxy = self.proxy_settings.snapshot()
             socks = Socks5Server(port, username, password,
-                                 tunnel_ready=lambda: self.tunnel.status()["status"] == "up")
+                                 tunnel_ready=lambda: self.tunnel.status()["status"] == "up",
+                                 host=proxy['listen_host'],
+                                 allowed_sources=['127.0.0.0/8', *proxy['allowed_sources']])
             socks.start()
         except Exception as exc:
             self.tunnel.disconnect()
@@ -118,15 +128,21 @@ class ExitWeaveManager:
             self.exit = {
                 "id": secrets.token_hex(8), "node_id": node_id, "hostname": node.get("hostname"),
                 "port": port, "username": username, "password": password, "status": "up",
+                'proxy_host': proxy['public_host'] if proxy['remote_enabled'] else '127.0.0.1',
+                'remote_enabled': proxy['remote_enabled'],
                 "ip": node.get("ip"), "ip_type": node.get("ip_type", "unknown"),
                 "ip_type_reason": node.get("ip_type_reason", ""),
                 "ip_type_confidence": node.get("ip_type_confidence", "low"),
                 "ip_type_sources": node.get("ip_type_sources", []),
             }
-        self._event(f"已连接 {node.get('hostname')}，SOCKS5 监听 127.0.0.1:{port}")
+        self._event(f"已连接 {node.get('hostname')}，SOCKS5 监听 {proxy['listen_host']}:{port}")
         return self._public_exit() or {}
 
     def disconnect(self) -> None:
+        with self._connection_lock:
+            self._disconnect()
+
+    def _disconnect(self) -> None:
         with self.lock:
             socks, self.socks = self.socks, None
             had_exit = self.exit is not None or self.tunnel.active_node() is not None
@@ -136,6 +152,15 @@ class ExitWeaveManager:
         self.tunnel.disconnect()
         if had_exit:
             self._event("已断开当前出口")
+
+    def set_proxy_settings(self, enabled: bool, host: str, sources: str | list[str]) -> dict:
+        with self._connection_lock:
+            with self.lock:
+                self.proxy_settings.save(enabled, host, sources)
+            # Reconnect explicitly so old sessions and credentials cannot survive a policy change.
+            self.disconnect()
+            self._event('远程代理设置已保存，请重新选择节点连接')
+            return self.proxy_settings.snapshot()
 
     def set_residential_only(self, enabled: bool) -> None:
         with self.lock:
@@ -166,6 +191,7 @@ class ExitWeaveManager:
                 "exit": self._public_exit() if self.exit else None, "events": list(self.events),
                 "tunnel_status": current["status"], "tunnel_log": current.get("log", []),
                 "update": self.updater.snapshot(),
+                'proxy_settings': self.proxy_settings.snapshot(),
             }
 
     def credentials(self) -> dict[str, str]:
