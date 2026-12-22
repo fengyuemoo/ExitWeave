@@ -36,8 +36,9 @@ def main() -> int:
     for name, ok, detail in checks:
         print(f"[{ '通过' if ok else '需处理' }] {name}：{detail}")
     if is_linux and route and route != "不可用":
-        print("风险提示：连接 VPN 后服务器推送的路由可能替换默认路由并影响 SSH。")
-        print("请确认带外控制台可用，再进行隧道连接测试。")
+        print("ExitWeave 会在连接前自动检测 IPv4 出口并建立管理流量策略路由。")
+        print("当前保护面向单 IPv4 出口，不覆盖 IPv6 或复杂多出口策略。")
+        print("首次连接仍建议确认 VPS 带外控制台可用。")
     return 0 if all(ok for _, ok, _ in checks[:4]) else 1
 
 
