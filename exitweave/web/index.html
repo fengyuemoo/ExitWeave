@@ -27,7 +27,8 @@
       <div id="empty-exit" class="empty-state"><span class="empty-symbol">↗</span><div><b>还没有活动出口</b><p>从下面的节点列表选择一条线路。</p></div></div>
       <div id="active-exit" class="active-exit hidden">
         <div class="active-meta"><div><span class="label">当前节点</span><b id="exit-name">—</b></div><div><span class="label">出口候选 IP</span><b id="exit-ip">—</b></div><div><span class="label">SOCKS5 地址</span><b id="proxy-address">127.0.0.1:—</b></div></div>
-        <div class="credentials"><div><span class="label">连接地址</span><code id="proxy-url">—</code></div><button id="copy-button" class="button secondary">复制</button><button id="reveal-button" class="button secondary">显示凭据</button></div>
+        <div class="credentials"><div><span class="label">SOCKS5 连接地址</span><code id="proxy-url">—</code></div><button id="copy-button" class="button secondary">复制</button><button id="reveal-button" class="button secondary">显示凭据</button></div>
+        <div id="protocol-links" class="protocol-links hidden"></div>
         <p id="proxy-help" class="quiet">需要其他设备连接时，请打开右上角“设置”中的“远程代理”。</p>
       </div>
     </section>
@@ -46,12 +47,23 @@
       <label for="proxy-public-host">VPS 公网 IPv4 或域名</label>
       <input id="proxy-public-host" type="text" maxlength="253" placeholder="填写 VPS 公网地址，不带协议和端口" autocomplete="off">
       <p class="quiet">默认填入打开面板时的地址。请确认它指向这台 VPS，尤其是在使用反向代理时。</p>
-      <label for="proxy-allowed-sources">允许连接的设备公网 IPv4 或网段</label>
-      <textarea id="proxy-allowed-sources" rows="3" placeholder="每行一个 IPv4，可填写 /32 或其他 CIDR 网段"></textarea>
-      <div><button id="proxy-use-client-ip" class="button secondary" type="button">使用当前访问 IP</button><span class="quiet"> 服务器看到的来源为 <code id="proxy-client-ip">—</code></span></div>
-      <p class="quiet">通常可点击“使用当前访问 IP”。如果其他设备使用不同网络，请加入其公网 IPv4。经过反向代理时，这里可能显示反向代理地址，请自行确认。VPS 内部回环访问始终保留，且同样需要认证。</p>
-      <p class="quiet">开启后监听 IPv4 接口，端口默认 20000。仍需 VPS 防火墙允许指定来源访问此 TCP 端口。此面板不会修改 VPS 防火墙。</p>
+      <p class="quiet">开启后，任何公网地址都可以尝试连接，但仍必须输入用户名和密码。只给可信的人分享连接信息。</p>
+      <details><summary>高级设置：只允许指定设备连接</summary>
+        <label class="toggle"><input id="proxy-restrict-sources" type="checkbox"><span>启用来源 IP 限制</span></label>
+        <label for="proxy-allowed-sources">允许连接的设备公网 IPv4 或网段</label>
+        <textarea id="proxy-allowed-sources" rows="3" placeholder="每行一个 IPv4，可填写 /32 或其他 CIDR 网段"></textarea>
+        <div><button id="proxy-use-client-ip" class="button secondary" type="button">使用当前访问 IP</button><span class="quiet"> 服务器看到的来源为 <code id="proxy-client-ip">—</code></span></div>
+      </details>
+      <p class="quiet">SOCKS5 端口是 20000。还要在 Lightsail 防火墙允许 TCP 20000。关闭来源限制时，建议在 Lightsail 防火墙把来源限制为你的设备公网 IP。</p>
       <p class="quiet">SOCKS5 本身不加密用户名、密码和传输数据，请在可信网络使用。保存会断开当前出口及已有代理连接，请随后重新选择节点连接。</p>
+      <hr>
+      <h3>加密协议和订阅</h3>
+      <p class="quiet">先在域名服务商添加 A 记录，让域名指向这台 VPS 的公网 IP。然后填写域名并申请证书。申请时 VPS 的 TCP 80 端口必须能从公网访问。</p>
+      <label for="protocol-domain">你的域名</label>
+      <input id="protocol-domain" type="text" maxlength="253" placeholder="例如 proxy.example.com" autocomplete="off">
+      <div class="dialog-actions"><button id="protocol-domain-save" class="button secondary" type="button">保存域名</button> <button id="protocol-certificate-button" class="button primary" type="button">申请 HTTPS 证书</button></div>
+      <p id="protocol-settings-status" class="quiet" role="status"></p>
+      <p class="quiet">协议端口为 20001、20002、20003，订阅使用 443。证书准备好并连接节点后，点“显示凭据”即可复制订阅链接。</p>
       <p id="proxy-settings-error" class="form-error" role="alert"></p>
       <div class="dialog-footer"><button id="proxy-save-button" class="button primary" type="submit">保存设置</button></div>
     </form>

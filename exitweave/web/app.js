@@ -5,6 +5,7 @@ const state = {
   shown: false,
   dialogOpener: null,
   pendingAction: null,
+  credentialData: null,
 };
 
 const $ = (id) => document.getElementById(id);
@@ -349,6 +350,8 @@ function render(data) {
   const activeExit = data.exit;
   $('empty-exit').classList.toggle('hidden', !!activeExit);
   $('active-exit').classList.toggle('hidden', !activeExit);
+  $('protocol-links').classList.toggle('hidden', !state.shown || !state.credentialData?.protocol_available);
+  if (state.shown && state.credentialData?.protocol_available) renderProtocolLinks(state.credentialData);
   $('connection-pill').textContent = activeExit ? '出口已连接' : '尚未连接';
   $('connection-pill').className = 'pill ' + (activeExit ? 'good' : 'muted');
   if (activeExit) {
@@ -362,15 +365,17 @@ function render(data) {
     $('proxy-address').textContent = proxyAddress(activeExit);
     if (!state.shown) $('proxy-url').textContent = 'socks5://••••••••@' + proxyAddress(activeExit);
     $('proxy-help').textContent = activeExit.remote_enabled
-      ? '远程连接使用上方 VPS 地址。仅允许设置中的来源 IP，且需要用户名和密码。请确认 VPS 防火墙已允许该来源访问此 TCP 端口。SOCKS5 本身不加密认证信息，仅支持 TCP。'
+      ? '远程连接使用上方 VPS 地址，需要用户名和密码。SOCKS5 本身不加密认证信息，仅支持 TCP。'
       : '当前代理仅供 VPS 内部使用。需要其他设备连接时，请打开右上角“设置”中的“远程代理”。';
   } else {
     $('current-node').textContent = '未连接';
     $('current-ip').textContent = '等待选择节点';
     $('current-port').textContent = '—';
     state.shown = false;
+    state.credentialData = null;
     $('proxy-url').textContent = '—';
     $('reveal-button').textContent = '显示凭据';
+    $('protocol-links').classList.add('hidden');
   }
   if (!data.platform_supported) note(data.platform_reason || '当前平台不支持真实隧道', true);
   else if (data.error) note(data.error, true);
@@ -399,6 +404,7 @@ async function connect(id) {
   try {
     await post('/api/connect', { node_id: id });
     state.shown = false;
+    state.credentialData = null;
     await refresh();
     note('出口连接成功。凭据默认隐藏，可按需显示。');
   } catch (error) {
@@ -467,22 +473,58 @@ $('reveal-button').onclick = async () => {
   if (!state.data?.exit) return;
   if (state.shown) {
     state.shown = false;
+    state.credentialData = null;
     $('proxy-url').textContent = 'socks5://••••••••@' + proxyAddress(state.data.exit);
     $('reveal-button').textContent = '显示凭据';
+    $('protocol-links').classList.add('hidden');
     return;
   }
   const exitId = state.data.exit.id;
   try {
     const credentials = await post('/api/credentials');
     if (!state.data?.exit || state.data.exit.id !== exitId) return;
+    state.credentialData = credentials;
     $('proxy-url').textContent = 'socks5://' + encodeURIComponent(credentials.username)
       + ':' + encodeURIComponent(credentials.password) + '@' + proxyAddress(state.data.exit);
     state.shown = true;
     $('reveal-button').textContent = '隐藏凭据';
+    renderProtocolLinks(credentials);
   } catch (error) {
     note(error.message, true);
   }
 };
+
+function renderProtocolLinks(credentials) {
+  const container = $('protocol-links');
+  if (!credentials.protocol_available || !credentials.links) {
+    container.innerHTML = '<p class="quiet">' + esc(credentials.protocol_error || '加密协议暂不可用') + '</p>';
+    container.classList.remove('hidden');
+    return;
+  }
+  const names = { vless: 'VLESS', vmess: 'VMess', trojan: 'Trojan', socks5: 'SOCKS5' };
+  const rows = Object.entries(credentials.links).map(([kind, link]) => (
+    '<div class="protocol-link-row"><span>' + esc(names[kind] || kind) + '</span><code>'
+    + esc(link) + '</code><button class="button secondary protocol-copy" data-kind="' + esc(kind)
+    + '">复制</button></div>'
+  )).join('');
+  container.innerHTML = '<h3>客户端配置</h3>' + rows
+    + '<div class="protocol-link-row subscription-row"><span>订阅链接</span><code>'
+    + esc(credentials.subscription_url || '') + '</code><button id="subscription-copy" class="button secondary">复制</button></div>';
+  container.classList.remove('hidden');
+  container.querySelectorAll('.protocol-copy').forEach((button) => {
+    button.onclick = () => copyText(credentials.links[button.dataset.kind], '协议链接已复制');
+  });
+  $('subscription-copy').onclick = () => copyText(credentials.subscription_url, '订阅链接已复制');
+}
+
+async function copyText(value, success) {
+  try {
+    await navigator.clipboard.writeText(value);
+    note(success);
+  } catch {
+    note('复制失败，请手动选择链接', true);
+  }
+}
 
 $('copy-button').onclick = async () => {
   if (!state.shown) {
@@ -532,6 +574,11 @@ $('open-update-button').onclick = (event) => openUtilityDialog('update-dialog', 
 $('open-proxy-button').onclick = (event) => {
   const settings = state.data?.proxy_settings || {};
   $('proxy-remote-enabled').checked = !!settings.remote_enabled;
+  $('proxy-restrict-sources').checked = !!settings.restrict_sources;
+  $('protocol-domain').value = state.data?.protocol_settings?.domain || '';
+  const protocolStatus = state.data?.protocol_status || {};
+  $('protocol-settings-status').textContent = protocolStatus.available
+    ? '协议服务正在运行' : protocolStatus.error || '填入域名并申请 HTTPS 证书后启用。';
   const pageHost = window.location.hostname;
   $('proxy-public-host').value = settings.public_host
     || (pageHost === 'localhost' || pageHost === '127.0.0.1' || pageHost.includes(':') ? '' : pageHost);
@@ -562,6 +609,7 @@ $('proxy-settings-form').onsubmit = async (event) => {
       remote_enabled: $('proxy-remote-enabled').checked,
       public_host: $('proxy-public-host').value.trim(),
       allowed_sources: $('proxy-allowed-sources').value.trim(),
+      restrict_sources: $('proxy-restrict-sources').checked,
     });
     state.shown = false;
     $('proxy-url').textContent = '—';
@@ -574,6 +622,34 @@ $('proxy-settings-form').onsubmit = async (event) => {
     button.disabled = false;
     button.textContent = '保存设置';
     finishAction(action);
+  }
+};
+$('protocol-domain-save').onclick = async () => {
+  const button = $('protocol-domain-save');
+  button.disabled = true;
+  try {
+    await post('/api/protocol/settings', { domain: $('protocol-domain').value.trim() });
+    await refresh();
+    $('protocol-settings-status').textContent = '域名已保存。确认 DNS 的 A 记录已经指向 VPS，再申请证书。';
+  } catch (error) {
+    $('protocol-settings-status').textContent = error.message;
+  } finally {
+    button.disabled = false;
+  }
+};
+$('protocol-certificate-button').onclick = async () => {
+  const button = $('protocol-certificate-button');
+  button.disabled = true;
+  button.textContent = '正在申请…';
+  try {
+    await post('/api/protocol/certificate');
+    await refresh();
+    $('protocol-settings-status').textContent = '证书已申请。连接 VPN 节点后即可使用协议和订阅。';
+  } catch (error) {
+    $('protocol-settings-status').textContent = error.message;
+  } finally {
+    button.disabled = false;
+    button.textContent = '申请 HTTPS 证书';
   }
 };
 document.querySelectorAll('[data-close-dialog]').forEach((button) => {
