@@ -187,9 +187,16 @@ function renderUpdate(data) {
   const current = update.current_commit_short || '未知';
   const latest = update.latest_commit_short || '未知';
   const target = task.target_commit ? task.target_commit.slice(0, 7) : '';
+  const reloadAfterUpdate = sessionStorage.getItem('exitweave-update-reload') === '1';
   detailElement.textContent = update.ok
     ? '当前 ' + current + ' · 最新 ' + latest + (update.latest_message ? ' · ' + update.latest_message : '')
     : target ? '目标提交 ' + target : '';
+  if (task.state === 'failed') sessionStorage.removeItem('exitweave-update-reload');
+  if (task.state === 'succeeded' && reloadAfterUpdate) {
+    messageElement.textContent = message + ' 页面即将重新加载。';
+    sessionStorage.removeItem('exitweave-update-reload');
+    setTimeout(() => window.location.reload(), 1200);
+  }
   checkButton.disabled = taskRunning;
   applyButton.disabled = taskRunning || !update.ok || !update.update_available
     || !update.can_update || !update.latest_commit;
@@ -222,6 +229,7 @@ async function applyUpdate() {
   if (!window.confirm('更新会拉取 GitHub main 分支并重启 ExitWeave 服务。活动中的 VPN 和 SOCKS5 出口会断开，确定继续吗？')) return;
   const button = $('update-apply-button');
   button.disabled = true;
+  sessionStorage.setItem('exitweave-update-reload', '1');
   try {
     const result = await post('/api/update/apply', { commit });
     const task = {
@@ -234,6 +242,7 @@ async function applyUpdate() {
     renderUpdate(state.data.update);
     note(task.message);
   } catch (error) {
+    sessionStorage.removeItem('exitweave-update-reload');
     button.disabled = false;
     note(error.message, true);
   }
