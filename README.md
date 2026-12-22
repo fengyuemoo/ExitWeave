@@ -1,14 +1,14 @@
 # ExitWeave · 出口编织
 
-ExitWeave 是一个 Python 标准库实现的 Linux VPS 实验项目。它读取 VPNGate 节点目录，尝试标注出口 IP 类型，并在用户选定节点后启动一条 OpenVPN 隧道和一个带认证的 SOCKS5 TCP 代理。
+ExitWeave 是一个 Linux VPS 项目。它读取 VPNGate 节点目录，尝试标注出口 IP 类型，并在用户选定节点后启动 OpenVPN 隧道、SOCKS5，以及可选的 VLESS、VMess、Trojan 和客户端订阅。
 
 ## 当前版本范围
 
-- 单条活动 VPN 隧道，单个 SOCKS5 端口。还没有并行出口池。
+- 单条活动 VPN 隧道。SOCKS5 支持 TCP CONNECT，sing-box 提供 VLESS、VMess、Trojan 的 WebSocket + TLS 入口。
 - SOCKS5 支持 TCP CONNECT，明确拒绝 UDP ASSOCIATE。
 - IP 类型显示为 residential（家宽住宅线索）、mobile（移动宽带）、hosting（机房）或 unknown（未知）。VPNGate 通常不提供家宽标签，第三方风险数据与 ASN 只能提供线索。普通 ISP ASN 被标为中等置信度住宅线索，无法证明具体线路属于家宽。
 - “只允许家宽”仅接受当前分类为 residential 的节点。分类错误可能导致节点漏选或误选。
-- 面板由 Linux VPS 运行。SOCKS5 默认只绑定 VPS 回环地址，需在面板中明确开启远程访问并配置来源 IPv4 后才绑定外部接口。
+- 面板由 Linux VPS 运行。SOCKS5 默认只绑定 VPS 回环地址，需在面板中明确开启远程访问后才绑定外部接口。来源 IP 限制是可选高级设置。
 
 ## 运行要求
 
@@ -27,9 +27,22 @@ ExitWeave 是一个 Python 标准库实现的 Linux VPS 实验项目。它读取
 
 安装脚本会将面板绑定到 `0.0.0.0:8787`，并在部署结束时显示管理地址和随机管理令牌。请先在 VPS 服务商的防火墙、安全组或网络访问控制中允许 TCP `8787` 入站，来源建议限制为你当前的公网 IP（IPv4 使用 `你的公网IP/32`），避免向所有地址开放。之后在浏览器打开安装脚本输出的地址并输入令牌。
 
-部署后要让其他设备使用 SOCKS5，请先在面板右上角“设置”中打开“远程代理”，确认 VPS 地址，并把连接设备的公网 IPv4 加入允许来源。面板会显示当前访问设备的来源 IP，也可以一键填入。保存后当前隧道会断开，需要重新连接节点。然后在 VPS 服务商的防火墙中允许 TCP `20000`，来源设置为相同的 IPv4。应用本身也会校验来源 IP。面板设置不会修改 Lightsail 防火墙或其他服务商的网络规则。
+要使用 SOCKS5，在面板“设置 → 远程代理”打开远程访问，填写 VPS 公网 IP 或域名并保存。来源 IP 限制默认关闭，可在高级设置打开。保存后当前隧道会断开，需要重新连接节点。还需在 VPS 服务商防火墙允许 TCP 20000。建议把防火墙来源限制为你自己的公网 IP。面板不会替你修改 Lightsail 防火墙。
 
 SOCKS5 用户名和密码会在面板中生成并显示。SOCKS5 本身不加密认证信息和代理数据，请仅在可信网络使用。不要把完整连接地址发给他人。
+
+## 设置域名并启用 VLESS、VMess、Trojan
+
+首次启用协议功能前，请在 VPS 重新运行上面的安装命令。安装脚本会安装 sing-box 和 certbot。然后按以下顺序操作：
+
+1. 在域名服务商添加 A 记录，把域名指向 VPS 公网 IPv4，并等待解析生效。
+2. 在 Lightsail 防火墙允许 TCP 80、443、20001、20002、20003。80 用来申请证书，443 提供订阅，后三个端口分别提供 VLESS、VMess、Trojan。
+3. 面板打开“设置 → 远程代理”，填写域名，点“保存域名”，再点“申请 HTTPS 证书”。
+4. 连接 VPNGate 节点，然后点“显示凭据”，复制协议链接或订阅链接，导入支持对应协议的客户端。
+
+你现在已有域名但还没设置解析，先做第 1 步即可：登录购买域名的网站，找到 DNS/解析设置，新增一条 A 记录。主机记录填你准备给代理用的子域名前缀（例如 proxy），记录值填 Lightsail 实例的公网 IPv4。保存后等它生效，再回面板填写完整域名（例如 proxy.example.com）。不要把 DNS 记录值填成 VPN 节点显示的出口 IP，应该填 VPS 自己的公网 IP。
+
+订阅链接相当于密码，不要公开分享。协议入口和订阅使用 TLS。SOCKS5 仍然没有加密。更换 VPN 节点会重新生成凭据，旧订阅随即失效。
 
 当前面板通过 HTTP 提供服务，没有 TLS 加密。管理令牌和面板流量在公网传输时可能被观察或篡改。请只在可信网络访问，并尽量限制安全组来源；需要公网长期使用时，建议在面板前配置 HTTPS 反向代理。管理令牌也保存在 VPS 的 `/etc/exitweave/exitweave.env`，权限仅 root 可读。安装脚本会在终端显示令牌，请妥善保存，不要分享或上传到仓库。
 
@@ -62,6 +75,10 @@ SOCKS5 用户名和密码会在面板中生成并显示。SOCKS5 本身不加密
 | EXITWEAVE_ADMIN_TOKEN | 自动生成 | 固定管理令牌 |
 | EXITWEAVE_PROXY_BASE_PORT | 20000 | SOCKS5 监听端口 |
 | EXITWEAVE_PROXY_PORT_MAX | 60000 | SOCKS5 端口上限 |
+| EXITWEAVE_VLESS_PORT | 20001 | VLESS 监听端口 |
+| EXITWEAVE_VMESS_PORT | 20002 | VMess 监听端口 |
+| EXITWEAVE_TROJAN_PORT | 20003 | Trojan 监听端口 |
+| EXITWEAVE_SUBSCRIPTION_PORT | 443 | HTTPS 订阅端口 |
 | EXITWEAVE_FETCH_INTERVAL | 600 | 节点自动刷新间隔，单位秒 |
 | EXITWEAVE_RESIDENTIAL_ONLY | 0 | 设置为 1 时默认只显示家宽分类节点 |
 | VPNGATE_API_HTTPS_URL | VPNGate iPhone API | 节点 API 地址 |
@@ -77,7 +94,7 @@ SOCKS5 用户名和密码会在面板中生成并显示。SOCKS5 本身不加密
 
 如果之前按旧版排障步骤创建了 /etc/systemd/system/exitweave.service.d/management-route.conf，它包含写死的网卡和 IP。升级代码后需先检查这个文件，确认只包含旧版 ExitWeave 路由命令，再将它移走或删除，然后运行 sudo systemctl daemon-reload && sudo systemctl restart exitweave。新版本会在每次连接时按 VPS 当前网络自动重建路由，在线代码更新本身不会改写 systemd drop-in。
 
-安装脚本会让管理面板监听公网接口，访问控制依赖管理令牌和 VPS 防火墙。HTTP 面板没有 TLS 加密，安全组应尽量只允许你的公网 IP 访问。SOCKS5 默认仍只监听 VPS 本机回环地址。开启远程访问后，它会绑定 IPv4 外部接口，但只接受配置中允许的来源网段和正确的 SOCKS5 用户名密码。不要将来源配置为 `0.0.0.0/0`。这项应用层限制不能替代服务商防火墙规则。生成的 SOCKS5 用户名和密码只会在点击“显示凭据”后通过已认证 API 获取。
+安装脚本会让管理面板监听公网接口，访问控制依赖管理令牌和 VPS 防火墙。HTTP 面板没有 TLS 加密，安全组应尽量只允许你的公网 IP 访问。SOCKS5 默认仍只监听 VPS 本机回环地址。开启远程访问后，它会绑定 IPv4 外部接口，并要求正确的 SOCKS5 用户名和密码。来源 IP 限制默认关闭，可在面板高级设置中开启。开启后只接受配置中允许的来源网段。不要将来源配置为 `0.0.0.0/0`。这项应用层限制不能替代服务商防火墙规则。生成的 SOCKS5 用户名和密码只会在点击“显示凭据”后通过已认证 API 获取。
 
 ## 目录
 
