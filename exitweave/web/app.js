@@ -1,18 +1,372 @@
-const state = {token:sessionStorage.getItem('exitweave-token')||'',nodes:[],data:null,shown:false};
-const $=id=>document.getElementById(id), labels={residential:'家宽住宅',mobile:'移动宽带',hosting:'机房',unknown:'未知'};
-async function req(path,options={}){const r=await fetch(path,{...options,headers:{'Content-Type':'application/json',Authorization:'Bearer '+state.token,...(options.headers||{})}});const d=await r.json().catch(()=>({}));if(r.status===401){sessionStorage.removeItem('exitweave-token');state.token='';login('令牌无效或已失效');throw Error(d.error||'需要管理令牌')}if(!r.ok)throw Error(d.error||('请求失败（'+r.status+'）'));return d}
-const post=(path,body={})=>req(path,{method:'POST',body:JSON.stringify(body)});
-function login(message=''){ $('login-error').textContent=message;const dlg=$('token-dialog');if(!dlg.open)dlg.showModal() }
-function note(msg,bad=false){const el=$('notice');el.textContent=msg;el.classList.toggle('bad',bad);el.classList.remove('hidden');setTimeout(()=>el.classList.add('hidden'),5000)}
-function esc(v){return String(v??'').replace(/[&<>\"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]))}
-function renderRows(){const q=$('search-input').value.trim().toLowerCase(),type=$('type-filter').value,country=$('country-filter').value;const list=state.nodes.filter(n=>(type==='all'||n.ip_type===type)&&(country==='all'||n.country_short===country)&&[n.hostname,n.country,n.ip].join(' ').toLowerCase().includes(q));$('list-count').textContent=list.length+' / '+state.nodes.length+' 个节点';$('node-rows').innerHTML=list.length?list.map(n=>'<tr><td><b>'+esc(n.country||'未知地区')+'</b><small>'+esc(n.hostname)+'</small></td><td><code>'+esc(n.ip)+'</code></td><td><span class="type '+esc(n.ip_type||'unknown')+'">'+(labels[n.ip_type]||labels.unknown)+'<small>'+esc(n.ip_type_confidence||'low')+' 置信度</small></span></td><td>'+(n.ping>0?Math.round(n.ping)+' ms':'—')+'</td><td>'+((n.speed||0)>=1e6?Math.round(n.speed/1e6)+' Mbps':'—')+'</td><td><button class="button primary small connect" data-id="'+esc(n.id)+'" '+(!state.data?.platform_supported?'disabled':'')+'>连接</button></td></tr>').join(''):'<tr><td colspan="6" class="loading">没有符合条件的节点</td></tr>';document.querySelectorAll('.connect').forEach(b=>b.onclick=()=>connect(b.dataset.id))}
-function renderLogs(d){const events=d.events||[];$('event-log').innerHTML=events.length?events.map(x=>'<li><time>'+esc(x.time)+'</time><span>'+esc(x.message)+'</span></li>').join(''):'<li class="log-empty">暂无事件</li>';const lines=d.tunnel_log||[];$('openvpn-log').textContent=lines.length?lines.join('\n'):'暂无 OpenVPN 输出';const status=d.tunnel_status||'down';$('tunnel-state').textContent=status==='up'?'隧道已连接':status==='connecting'?'正在握手':'隧道未连接';$('tunnel-state').className='pill '+(status==='up'?'good':status==='connecting'?'working':'muted')}
-function render(d){state.data=d;state.nodes=d.nodes||[];$('version').textContent='v'+(d.version||'');$('node-count').textContent=state.nodes.length;$('last-updated').textContent=d.last_refresh?'刷新于 '+new Date(d.last_refresh*1000).toLocaleString():'尚未成功刷新';$('source-label').textContent=d.source?'来源：'+d.source+(d.source_stale?' · 数据可能已过期':''):'节点来源等待中';$('refresh-state').textContent=d.refreshing?'正在刷新…':'';$('residential-toggle').checked=!!d.residential_only;const counts=Object.fromEntries(Object.keys(labels).map(k=>[k,state.nodes.filter(n=>n.ip_type===k).length]));$('type-count').textContent=counts.residential+' / '+counts.mobile+' / '+counts.hosting+' / '+counts.unknown;const sel=$('country-filter'),prev=sel.value,countries=[...new Map(state.nodes.filter(n=>n.country_short).map(n=>[n.country_short,n.country||n.country_short])).entries()].sort((a,b)=>a[1].localeCompare(b[1],'zh-CN'));sel.innerHTML='<option value="all">所有国家</option>'+countries.map(x=>'<option value="'+esc(x[0])+'">'+esc(x[1])+'</option>').join('');if(countries.some(x=>x[0]===prev))sel.value=prev;const a=d.exit;$('empty-exit').classList.toggle('hidden',!!a);$('active-exit').classList.toggle('hidden',!a);$('disconnect-button').disabled=!a;$('connection-pill').textContent=a?'出口已连接':'尚未连接';$('connection-pill').className='pill '+(a?'good':'muted');if(a){$('current-node').textContent=a.hostname||'活动出口';$('current-ip').textContent=(a.ip||'—')+' · '+(labels[a.ip_type]||labels.unknown);$('current-port').textContent=a.port;$('exit-name').textContent=a.hostname||'—';$('exit-ip').textContent=(a.ip||'—')+' · '+(labels[a.ip_type]||labels.unknown);$('proxy-address').textContent='127.0.0.1:'+a.port;if(!state.shown)$('proxy-url').textContent='socks5://••••••••@127.0.0.1:'+a.port}else{ $('current-node').textContent='未连接';$('current-ip').textContent='等待选择节点';$('current-port').textContent='—';state.shown=false;$('proxy-url').textContent='—';$('reveal-button').textContent='显示凭据'}if(!d.platform_supported)note(d.platform_reason||'当前平台不支持真实隧道',true);else if(d.error)note(d.error,true);renderRows();renderLogs(d)}
-async function refresh(){if(!state.token)return;try{render(await req('/api/status'))}catch(e){if(state.token)note(e.message,true)}}
-async function connect(id){try{await post('/api/connect',{node_id:id});state.shown=false;await refresh();note('出口连接成功。凭据默认隐藏，可按需显示。')}catch(e){note(e.message,true)}}
-$('token-form').onsubmit=async e=>{e.preventDefault();state.token=$('token-input').value.trim();try{const d=await req('/api/status');sessionStorage.setItem('exitweave-token',state.token);$('token-dialog').close();$('token-input').value='';render(d)}catch(err){$('login-error').textContent=err.message}};
-$('refresh-button').onclick=async()=>{try{await post('/api/refresh');await refresh()}catch(e){note(e.message,true)}};$('disconnect-button').onclick=async()=>{try{await post('/api/disconnect');await refresh()}catch(e){note(e.message,true)}};$('residential-toggle').onchange=async e=>{try{await post('/api/settings',{residential_only:e.target.checked});await refresh()}catch(err){note(err.message,true)}};
-['search-input','type-filter','country-filter'].forEach(id=>$(id).addEventListener(id==='search-input'?'input':'change',renderRows));
-$('reveal-button').onclick=async()=>{if(!state.data?.exit)return;if(state.shown){state.shown=false;$('proxy-url').textContent='socks5://••••••••@127.0.0.1:'+state.data.exit.port;$('reveal-button').textContent='显示凭据';return}try{const c=await post('/api/credentials');$('proxy-url').textContent='socks5://'+encodeURIComponent(c.username)+':'+encodeURIComponent(c.password)+'@127.0.0.1:'+state.data.exit.port;state.shown=true;$('reveal-button').textContent='隐藏凭据'}catch(e){note(e.message,true)}};
-$('copy-button').onclick=async()=>{if(!state.shown){note('请先显示凭据再复制',true);return}try{await navigator.clipboard.writeText($('proxy-url').textContent);note('SOCKS5 地址已复制到剪贴板')}catch{note('复制失败，请手动选择地址',true)}};
-if(state.token)refresh();else login();setInterval(refresh,8000);
+const state = {
+  token: sessionStorage.getItem('exitweave-token') || '',
+  nodes: [],
+  data: null,
+  shown: false,
+};
+
+const $ = (id) => document.getElementById(id);
+const labels = {
+  residential: '家宽住宅',
+  mobile: '移动宽带',
+  hosting: '机房',
+  unknown: '未知',
+};
+
+async function req(path, options = {}) {
+  const response = await fetch(path, {
+    ...options,
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: 'Bearer ' + state.token,
+      ...(options.headers || {}),
+    },
+  });
+  const data = await response.json().catch(() => ({}));
+  if (response.status === 401) {
+    sessionStorage.removeItem('exitweave-token');
+    state.token = '';
+    login('令牌无效或已失效');
+    throw Error(data.error || '需要管理令牌');
+  }
+  if (!response.ok) throw Error(data.error || ('请求失败（' + response.status + '）'));
+  return data;
+}
+
+const post = (path, body = {}) => req(path, {
+  method: 'POST',
+  body: JSON.stringify(body),
+});
+
+function login(message = '') {
+  $('login-error').textContent = message;
+  const dialog = $('token-dialog');
+  if (!dialog.open) dialog.showModal();
+}
+
+function note(message, bad = false) {
+  const element = $('notice');
+  element.textContent = message;
+  element.classList.toggle('bad', bad);
+  element.classList.remove('hidden');
+  setTimeout(() => element.classList.add('hidden'), 5000);
+}
+
+function esc(value) {
+  return String(value ?? '').replace(/[&<>\"]/g, (character) => ({
+    '&': '&amp;',
+    '<': '&lt;',
+    '>': '&gt;',
+    '"': '&quot;',
+  }[character]));
+}
+
+function renderRows() {
+  const query = $('search-input').value.trim().toLowerCase();
+  const type = $('type-filter').value;
+  const country = $('country-filter').value;
+  const list = state.nodes.filter((node) => (
+    (type === 'all' || node.ip_type === type)
+    && (country === 'all' || node.country_short === country)
+    && [node.hostname, node.country, node.ip].join(' ').toLowerCase().includes(query)
+  ));
+  $('list-count').textContent = list.length + ' / ' + state.nodes.length + ' 个节点';
+  $('node-rows').innerHTML = list.length ? list.map((node) => (
+    '<tr><td><b>' + esc(node.country || '未知地区') + '</b><small>'
+    + esc(node.hostname) + '</small></td><td><code>' + esc(node.ip)
+    + '</code></td><td><span class="type ' + esc(node.ip_type || 'unknown') + '">'
+    + (labels[node.ip_type] || labels.unknown) + '<small>'
+    + esc(node.ip_type_confidence || 'low') + ' 置信度</small></span></td><td>'
+    + (node.ping > 0 ? Math.round(node.ping) + ' ms' : '—') + '</td><td>'
+    + ((node.speed || 0) >= 1e6 ? Math.round(node.speed / 1e6) + ' Mbps' : '—')
+    + '</td><td><button class="button primary small connect" data-id="'
+    + esc(node.id) + '" ' + (!state.data?.platform_supported ? 'disabled' : '')
+    + '>连接</button></td></tr>'
+  )).join('') : '<tr><td colspan="6" class="loading">没有符合条件的节点</td></tr>';
+  document.querySelectorAll('.connect').forEach((button) => {
+    button.onclick = () => connect(button.dataset.id);
+  });
+}
+
+function renderLogs(data) {
+  const events = data.events || [];
+  $('event-log').innerHTML = events.length ? events.map((event) => (
+    '<li><time>' + esc(event.time) + '</time><span>' + esc(event.message) + '</span></li>'
+  )).join('') : '<li class="log-empty">暂无事件</li>';
+  const lines = data.tunnel_log || [];
+  $('openvpn-log').textContent = lines.length ? lines.join('\n') : '暂无 OpenVPN 输出';
+  const status = data.tunnel_status || 'down';
+  $('tunnel-state').textContent = status === 'up' ? '隧道已连接'
+    : status === 'connecting' ? '正在握手' : '隧道未连接';
+  $('tunnel-state').className = 'pill ' + (status === 'up' ? 'good'
+    : status === 'connecting' ? 'working' : 'muted');
+}
+
+function renderUpdate(data) {
+  const update = data || {};
+  const task = update.task_status || { state: 'idle', running: false, message: '' };
+  const stateElement = $('update-state');
+  const messageElement = $('update-message');
+  const detailElement = $('update-detail');
+  const checkButton = $('update-check-button');
+  const applyButton = $('update-apply-button');
+  const taskRunning = !!task.running;
+
+  let label = '尚未检查';
+  let style = 'muted';
+  let message = '从 GitHub 检查 ExitWeave 的最新提交。';
+
+  if (taskRunning) {
+    label = '更新中';
+    style = 'working';
+    message = task.message || '更新任务正在执行，请稍候。';
+  } else if (task.state === 'succeeded') {
+    label = '更新完成';
+    style = 'good';
+    message = task.message || '更新完成，ExitWeave 服务已重启。';
+  } else if (task.state === 'failed') {
+    label = '更新失败';
+    style = 'bad';
+    message = task.message || '更新任务失败，请检查 VPS 服务日志。';
+  } else if (update.error) {
+    label = '检查失败';
+    style = 'bad';
+    message = update.error;
+  } else if (update.ok) {
+    if (update.update_available && !update.can_update) {
+      label = '暂不可更新';
+      style = 'bad';
+      message = update.blocked_reason || '当前环境不满足在线更新条件。';
+    } else if (update.update_available) {
+      label = '发现更新';
+      style = 'working';
+      message = '发现新的 GitHub 提交，可以更新 ExitWeave。';
+    } else {
+      label = '已是最新';
+      style = 'good';
+      message = '当前版本已经是最新版本。';
+    }
+  }
+
+  stateElement.textContent = label;
+  stateElement.className = 'pill ' + style;
+  messageElement.textContent = message;
+  const current = update.current_commit_short || '未知';
+  const latest = update.latest_commit_short || '未知';
+  const target = task.target_commit ? task.target_commit.slice(0, 7) : '';
+  detailElement.textContent = update.ok
+    ? '当前 ' + current + ' · 最新 ' + latest + (update.latest_message ? ' · ' + update.latest_message : '')
+    : target ? '目标提交 ' + target : '';
+  checkButton.disabled = taskRunning;
+  applyButton.disabled = taskRunning || !update.ok || !update.update_available
+    || !update.can_update || !update.latest_commit;
+}
+
+async function checkUpdate() {
+  const button = $('update-check-button');
+  button.disabled = true;
+  button.textContent = '检查中…';
+  try {
+    const data = await req('/api/update/check');
+    state.data = { ...(state.data || {}), update: data };
+    renderUpdate(data);
+    if (data.ok) note(data.update_available ? '发现新版本，请确认后更新' : '当前已经是最新版本');
+  } catch (error) {
+    note(error.message, true);
+  } finally {
+    button.textContent = '检查更新';
+    if (!state.data?.update?.task_status?.running) button.disabled = false;
+  }
+}
+
+async function applyUpdate() {
+  const update = state.data?.update;
+  const commit = update?.latest_commit;
+  if (!commit) {
+    note('请先检查更新', true);
+    return;
+  }
+  if (!window.confirm('更新会拉取 GitHub main 分支并重启 ExitWeave 服务。活动中的 VPN 和 SOCKS5 出口会断开，确定继续吗？')) return;
+  const button = $('update-apply-button');
+  button.disabled = true;
+  try {
+    const result = await post('/api/update/apply', { commit });
+    const task = {
+      state: 'queued',
+      running: true,
+      message: result.message || '更新任务已启动，完成后服务会自动重启',
+      target_commit: commit,
+    };
+    state.data.update = { ...update, task_status: task };
+    renderUpdate(state.data.update);
+    note(task.message);
+  } catch (error) {
+    button.disabled = false;
+    note(error.message, true);
+  }
+}
+
+function render(data) {
+  state.data = data;
+  state.nodes = data.nodes || [];
+  $('version').textContent = 'v' + (data.version || '');
+  $('node-count').textContent = state.nodes.length;
+  $('last-updated').textContent = data.last_refresh
+    ? '刷新于 ' + new Date(data.last_refresh * 1000).toLocaleString() : '尚未成功刷新';
+  $('source-label').textContent = data.source
+    ? '来源：' + data.source + (data.source_stale ? ' · 数据可能已过期' : '') : '节点来源等待中';
+  $('refresh-state').textContent = data.refreshing ? '正在刷新…' : '';
+  $('residential-toggle').checked = !!data.residential_only;
+  const counts = Object.fromEntries(Object.keys(labels).map((key) => [
+    key, state.nodes.filter((node) => node.ip_type === key).length,
+  ]));
+  $('type-count').textContent = counts.residential + ' / ' + counts.mobile + ' / '
+    + counts.hosting + ' / ' + counts.unknown;
+  const select = $('country-filter');
+  const previous = select.value;
+  const countries = [...new Map(state.nodes.filter((node) => node.country_short).map((node) => [
+    node.country_short, node.country || node.country_short,
+  ])).entries()].sort((a, b) => a[1].localeCompare(b[1], 'zh-CN'));
+  select.innerHTML = '<option value="all">所有国家</option>' + countries.map((country) => (
+    '<option value="' + esc(country[0]) + '">' + esc(country[1]) + '</option>'
+  )).join('');
+  if (countries.some((country) => country[0] === previous)) select.value = previous;
+
+  const activeExit = data.exit;
+  $('empty-exit').classList.toggle('hidden', !!activeExit);
+  $('active-exit').classList.toggle('hidden', !activeExit);
+  $('disconnect-button').disabled = !activeExit;
+  $('connection-pill').textContent = activeExit ? '出口已连接' : '尚未连接';
+  $('connection-pill').className = 'pill ' + (activeExit ? 'good' : 'muted');
+  if (activeExit) {
+    $('current-node').textContent = activeExit.hostname || '活动出口';
+    $('current-ip').textContent = (activeExit.ip || '—') + ' · '
+      + (labels[activeExit.ip_type] || labels.unknown);
+    $('current-port').textContent = activeExit.port;
+    $('exit-name').textContent = activeExit.hostname || '—';
+    $('exit-ip').textContent = (activeExit.ip || '—') + ' · '
+      + (labels[activeExit.ip_type] || labels.unknown);
+    $('proxy-address').textContent = '127.0.0.1:' + activeExit.port;
+    if (!state.shown) $('proxy-url').textContent = 'socks5://••••••••@127.0.0.1:' + activeExit.port;
+  } else {
+    $('current-node').textContent = '未连接';
+    $('current-ip').textContent = '等待选择节点';
+    $('current-port').textContent = '—';
+    state.shown = false;
+    $('proxy-url').textContent = '—';
+    $('reveal-button').textContent = '显示凭据';
+  }
+  if (!data.platform_supported) note(data.platform_reason || '当前平台不支持真实隧道', true);
+  else if (data.error) note(data.error, true);
+  renderRows();
+  renderLogs(data);
+  renderUpdate(data.update);
+}
+
+async function refresh() {
+  if (!state.token) return;
+  try {
+    render(await req('/api/status'));
+  } catch (error) {
+    if (state.data?.update?.task_status?.running) {
+      $('update-message').textContent = '服务正在重启，面板会自动继续检查。';
+      return;
+    }
+    if (state.token) note(error.message, true);
+  }
+}
+
+async function connect(id) {
+  try {
+    await post('/api/connect', { node_id: id });
+    state.shown = false;
+    await refresh();
+    note('出口连接成功。凭据默认隐藏，可按需显示。');
+  } catch (error) {
+    note(error.message, true);
+  }
+}
+
+$('token-form').onsubmit = async (event) => {
+  event.preventDefault();
+  state.token = $('token-input').value.trim();
+  try {
+    const data = await req('/api/status');
+    sessionStorage.setItem('exitweave-token', state.token);
+    $('token-dialog').close();
+    $('token-input').value = '';
+    render(data);
+  } catch (error) {
+    $('login-error').textContent = error.message;
+  }
+};
+
+$('refresh-button').onclick = async () => {
+  try {
+    await post('/api/refresh');
+    await refresh();
+  } catch (error) {
+    note(error.message, true);
+  }
+};
+
+$('disconnect-button').onclick = async () => {
+  try {
+    await post('/api/disconnect');
+    await refresh();
+  } catch (error) {
+    note(error.message, true);
+  }
+};
+
+$('residential-toggle').onchange = async (event) => {
+  try {
+    await post('/api/settings', { residential_only: event.target.checked });
+    await refresh();
+  } catch (error) {
+    note(error.message, true);
+  }
+};
+
+['search-input', 'type-filter', 'country-filter'].forEach((id) => {
+  $(id).addEventListener(id === 'search-input' ? 'input' : 'change', renderRows);
+});
+
+$('reveal-button').onclick = async () => {
+  if (!state.data?.exit) return;
+  if (state.shown) {
+    state.shown = false;
+    $('proxy-url').textContent = 'socks5://••••••••@127.0.0.1:' + state.data.exit.port;
+    $('reveal-button').textContent = '显示凭据';
+    return;
+  }
+  try {
+    const credentials = await post('/api/credentials');
+    $('proxy-url').textContent = 'socks5://' + encodeURIComponent(credentials.username)
+      + ':' + encodeURIComponent(credentials.password) + '@127.0.0.1:' + state.data.exit.port;
+    state.shown = true;
+    $('reveal-button').textContent = '隐藏凭据';
+  } catch (error) {
+    note(error.message, true);
+  }
+};
+
+$('copy-button').onclick = async () => {
+  if (!state.shown) {
+    note('请先显示凭据再复制', true);
+    return;
+  }
+  try {
+    await navigator.clipboard.writeText($('proxy-url').textContent);
+    note('SOCKS5 地址已复制到剪贴板');
+  } catch {
+    note('复制失败，请手动选择地址', true);
+  }
+};
+
+$('update-check-button').onclick = checkUpdate;
+$('update-apply-button').onclick = applyUpdate;
+
+if (state.token) refresh();
+else login();
+setInterval(refresh, 8000);
