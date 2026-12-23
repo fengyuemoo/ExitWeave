@@ -116,4 +116,12 @@ SOCKS5 用户名和密码会在面板中生成并显示。SOCKS5 本身不加密
     python3 -m unittest discover -s tests -v
     python3 -m compileall -q exitweave tests
 
+## 安装时设置面板地址和终端找回信息
+
+一键安装过程中会询问面板域名。填写已经解析到 VPS 的域名后，安装结束会显示该域名的面板地址。没有域名时直接按回车，安装结束会显示 VPS 公网 IPv4 的面板地址。面板当前仍使用 HTTP。
+
+忘记面板地址或管理令牌时，在 VPS 终端运行 sudo exitweave-info。这个命令会读取 /etc/exitweave/exitweave.env。如果当前 VPN 节点已连接，它还会显示当前 SOCKS5 地址、用户名和密码。断开节点或重启服务后，旧的 SOCKS5 凭据会失效。
+
+SOCKS5 和 sing-box 的代理出站会绑定到 tun0，并限制 SOCKS5 目标为 IPv4，以避免代理流量绕过 VPN 或从 VPS 原生 IPv6 出口泄漏。
+
 

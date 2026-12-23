@@ -61,12 +61,32 @@ fi
 cd "$INSTALL_DIR"
 python3 scripts/vps_preflight.py || fail "VPS 预检未通过。请查看上方结果后处理。"
 
+existing_panel_domain="$(awk -F= '$1 == "EXITWEAVE_PANEL_DOMAIN" {sub(/^[^=]*=/, ""); print; exit}' /etc/exitweave/exitweave.env 2>/dev/null || true)"
+if [[ -t 0 ]]; then
+  printf '\n可选设置：请输入面板使用的自定义域名。\n'
+  printf '如果没有域名，直接按回车，安装完成后将使用 VPS 公网 IPv4。\n'
+  read -r -p '面板域名（可留空）：' panel_domain
+else
+  panel_domain="$existing_panel_domain"
+fi
+if [[ -n "$panel_domain" ]]; then
+  python3 - "$panel_domain" <<'PY' || fail "面板域名格式无效。请填写类似 panel.example.com 的域名。"
+import re
+import sys
+domain = sys.argv[1].strip().lower().rstrip('.')
+if (len(domain) > 253 or '.' not in domain or domain == 'localhost'
+        or not all(re.fullmatch(r'[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?', part)
+                   for part in domain.split('.'))):
+    raise SystemExit(1)
+PY
+fi
+
 install -d -o root -g root -m 700 "$ENV_DIR"
 if [[ ! -e "$ENV_FILE" ]]; then
   install -o root -g root -m 600 /dev/null "$ENV_FILE"
 fi
 # Migrate the previous loopback-only installer config while preserving other settings.
-mapfile -t runtime_config < <(python3 - "$ENV_FILE" <<'PY'
+mapfile -t runtime_config < <(python3 - "$ENV_FILE" "$panel_domain" <<'PY'
 import secrets
 import sys
 from pathlib import Path
@@ -82,7 +102,9 @@ token = values.get("EXITWEAVE_ADMIN_TOKEN", "") or secrets.token_urlsafe(32)
 host = values.get("EXITWEAVE_UI_HOST", "127.0.0.1")
 if host in ("127.0.0.1", "localhost", ""):
     host = "0.0.0.0"
-updates = {"EXITWEAVE_ADMIN_TOKEN": token, "EXITWEAVE_UI_HOST": host}
+panel_domain = sys.argv[2].strip().lower().rstrip('.')
+updates = {"EXITWEAVE_ADMIN_TOKEN": token, "EXITWEAVE_UI_HOST": host,
+           "EXITWEAVE_PANEL_DOMAIN": panel_domain}
 seen = set()
 result = []
 for line in lines:
@@ -101,11 +123,13 @@ path.chmod(0o600)
 print(token)
 print(host)
 print(values.get("EXITWEAVE_UI_PORT", "8787"))
+print(panel_domain)
 PY
 )
 token="${runtime_config[0]}"
 ui_host="${runtime_config[1]}"
 ui_port="${runtime_config[2]}"
+panel_domain="${runtime_config[3]}"
 chown root:root "$ENV_FILE"
 chmod 600 "$ENV_FILE"
 
@@ -122,6 +146,8 @@ else
 fi
 systemctl enable exitweave
 
+install -o root -g root -m 755 scripts/exitweave-info /usr/local/bin/exitweave-info
+
 # Refresh in-memory TLS certificates after Certbot renews them.
 install -d -m 755 /etc/letsencrypt/renewal-hooks/deploy
 cat > /etc/letsencrypt/renewal-hooks/deploy/exitweave-restart <<'EOF'
@@ -137,17 +163,44 @@ printf '请将此令牌保存在安全位置。它不会写入服务日志。\n'
 public_ip="$(python3 - <<'PY' || true
 import urllib.request
 try:
-    with urllib.request.urlopen("https://api.ipify.org", timeout=5) as response:
+    request = urllib.request.Request("https://api.ipify.org", headers={"User-Agent": "ExitWeave-installer"})
+    with urllib.request.urlopen(request, timeout=5) as response:
         print(response.read(128).decode("ascii").strip())
 except Exception:
     pass
 PY
 )"
 if [[ -n "$public_ip" ]]; then
+  python3 - "$ENV_FILE" "$public_ip" <<'PY'
+import sys
+from pathlib import Path
+
+path = Path(sys.argv[1])
+value = sys.argv[2]
+lines = path.read_text(encoding="utf-8").splitlines()
+result = []
+replaced = False
+for line in lines:
+    if line.startswith("EXITWEAVE_PUBLIC_IP="):
+        if not replaced:
+            result.append(f"EXITWEAVE_PUBLIC_IP={value}")
+            replaced = True
+    else:
+        result.append(line)
+if not replaced:
+    result.append(f"EXITWEAVE_PUBLIC_IP={value}")
+path.write_text("\n".join(result).rstrip() + "\n", encoding="utf-8")
+path.chmod(0o600)
+PY
+fi
+if [[ -n "$panel_domain" ]]; then
+  printf '管理面板：http://%s:%s/\n' "$panel_domain" "$ui_port"
+elif [[ -n "$public_ip" ]]; then
   printf '管理面板：http://%s:%s/\n' "$public_ip" "$ui_port"
 else
   printf '管理面板：无法自动识别 VPS 公网 IP，请使用 VPS 公网 IP 访问 http://<VPS公网IP>:%s/\n' "$ui_port"
 fi
 printf '监听地址：%s:%s\n' "$ui_host" "$ui_port"
+printf '忘记管理地址或令牌时，运行：sudo exitweave-info\n'
 printf '请在 VPS 服务商防火墙或安全组中允许 TCP %s 入站，并将来源限制为你的公网 IP。\n' "$ui_port"
 printf '注意：当前面板使用 HTTP，公网传输没有 TLS 加密。\n'
