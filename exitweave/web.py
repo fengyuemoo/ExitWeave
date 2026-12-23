@@ -121,7 +121,8 @@ def make_handler(manager: ExitWeaveManager, token: str) -> type[BaseHTTPRequestH
             path = urlsplit(self.path).path
             if path == "/api/status":
                 if self._authorized():
-                    self._json(200, {**manager.snapshot(), 'client_ip': self.client_address[0]})
+                    self._json(200, {**manager.snapshot(), 'client_ip': self.client_address[0],
+                                     'panel_domain': config.PANEL_DOMAIN})
                 return
             if path == "/api/update/check":
                 if self._authorized():

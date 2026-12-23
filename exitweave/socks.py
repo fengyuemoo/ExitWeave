@@ -10,6 +10,28 @@ import threading
 from typing import Callable
 
 
+def _connect_upstream(host: str, port: int, interface: str = "") -> socket.socket:
+    """Connect to an IPv4 destination through the requested Linux interface."""
+    addresses = socket.getaddrinfo(host, port, socket.AF_INET, socket.SOCK_STREAM)
+    last_error: OSError | None = None
+    for family, socktype, proto, _canonname, sockaddr in addresses:
+        upstream = socket.socket(family, socktype, proto)
+        try:
+            if interface:
+                bind_to_device = getattr(socket, "SO_BINDTODEVICE", None)
+                if bind_to_device is None:
+                    raise OSError("当前系统不支持按网卡绑定代理出口")
+                upstream.setsockopt(socket.SOL_SOCKET, bind_to_device,
+                                    interface.encode("ascii") + b"\0")
+            upstream.settimeout(15)
+            upstream.connect(sockaddr)
+            return upstream
+        except OSError as exc:
+            last_error = exc
+            upstream.close()
+    raise last_error or OSError("无法解析代理目标")
+
+
 def _read_exact(sock: socket.socket, size: int) -> bytes:
     data = bytearray()
     while len(data) < size:
@@ -53,13 +75,14 @@ class Socks5Server:
     def __init__(self, port: int, username: str, password: str,
                  tunnel_ready: Callable[[], bool], host: str = "127.0.0.1",
                  allowed_sources: list[str] | None = None,
-                 restrict_sources: bool = False) -> None:
+                 restrict_sources: bool = False, outbound_interface: str = "") -> None:
         self.port = port
         self.username = username.encode("utf-8")
         self.password = password.encode("utf-8")
         self.tunnel_ready = tunnel_ready
         self.host = host
         self.restrict_sources = restrict_sources
+        self.outbound_interface = outbound_interface
         self.allowed_sources = tuple(ipaddress.IPv4Network(item) for item in
                                      (allowed_sources if allowed_sources is not None else ['127.0.0.0/8']))
         self._clients: set[socket.socket] = set()
@@ -126,7 +149,12 @@ class Socks5Server:
                         length = _read_exact(client, 1)[0]
                         host = _read_exact(client, length).decode("idna")
                     elif atyp == 4:
-                        host = socket.inet_ntop(socket.AF_INET6, _read_exact(client, 16))
+                        # The OpenVPN route managed by ExitWeave is IPv4-only.
+                        # Reject IPv6 destinations so the VPS native IPv6 route
+                        # cannot become an unintentional proxy leak.
+                        _read_exact(client, 16)
+                        _reply(client, 8)
+                        return
                     else:
                         _reply(client, 8)
                         return
@@ -135,7 +163,7 @@ class Socks5Server:
                         _reply(client, 4)
                         return
                     try:
-                        upstream = socket.create_connection((host, port), timeout=15)
+                        upstream = _connect_upstream(host, port, owner.outbound_interface)
                     except OSError:
                         _reply(client, 5)
                         return

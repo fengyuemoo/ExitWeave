@@ -118,7 +118,9 @@ class ProtocolGateway:
                              'listen_port': port, 'users': [user], 'tls': dict(tls),
                              'transport': {'type': 'ws', 'path': path}})
         return {'log': {'level': 'warn'}, 'inbounds': inbounds,
-                'outbounds': [{'type': 'direct', 'tag': 'direct'}],
+                'outbounds': [{'type': 'direct', 'tag': 'direct',
+                               'bind_interface': config.PROXY_INTERFACE,
+                               'domain_strategy': 'ipv4_only'}],
                 'route': {'final': 'direct'}}
 
     def start(self, domain: str, credentials: dict[str, str]) -> str:

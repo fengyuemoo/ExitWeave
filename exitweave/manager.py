@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import json
+import os
 import secrets
 import threading
 import time
@@ -35,6 +37,48 @@ class ExitWeaveManager:
         self.subscription_server: Any = None
         self._stop = threading.Event()
         self._classifier: threading.Thread | None = None
+        self._clear_access_file()
+
+    @property
+    def _access_file(self):
+        return config.DATA_DIR / 'active-access.json'
+
+    def _clear_access_file(self) -> None:
+        try:
+            self._access_file.unlink(missing_ok=True)
+        except OSError:
+            pass
+
+    def _write_access_file(self, exit_data: dict[str, Any]) -> None:
+        payload = {
+            'proxy_host': exit_data.get('proxy_host', '127.0.0.1'),
+            'proxy_port': exit_data.get('port'),
+            'username': exit_data.get('username'),
+            'password': exit_data.get('password'),
+            'vless_uuid': exit_data.get('vless_uuid'),
+            'vmess_uuid': exit_data.get('vmess_uuid'),
+            'trojan_password': exit_data.get('trojan_password'),
+            'subscription_token': exit_data.get('subscription_token'),
+            'domain': self.protocols.status().get('domain', ''),
+        }
+        protocol = self.protocols.status()
+        if protocol.get('available') and payload['domain']:
+            socks = {
+                'remote_enabled': bool(exit_data.get('remote_enabled')),
+                'username': exit_data.get('username', ''),
+                'password': exit_data.get('password', ''),
+                'port': str(exit_data.get('port', '')),
+            }
+            payload['protocol_links'] = self.protocols.links(str(payload['domain']), socks)
+            payload['subscription_url'] = (
+                f"https://{payload['domain']}:{config.SUBSCRIPTION_PORT}/sub/"
+                f"{exit_data.get('subscription_token', '')}"
+            )
+        self._access_file.parent.mkdir(parents=True, exist_ok=True)
+        temporary = self._access_file.with_suffix('.tmp')
+        temporary.write_text(json.dumps(payload, ensure_ascii=False) + '\n', encoding='utf-8')
+        os.chmod(temporary, 0o600)
+        os.replace(temporary, self._access_file)
 
     def _event(self, message: str) -> None:
         with self.lock:
@@ -122,7 +166,8 @@ class ExitWeaveManager:
                                  tunnel_ready=lambda: self.tunnel.status()["status"] == "up",
                                  host=proxy['listen_host'],
                                  allowed_sources=['127.0.0.0/8', *proxy['allowed_sources']],
-                                 restrict_sources=proxy['restrict_sources'])
+                                 restrict_sources=proxy['restrict_sources'],
+                                 outbound_interface=config.PROXY_INTERFACE)
             socks.start()
         except Exception as exc:
             self.tunnel.disconnect()
@@ -141,10 +186,12 @@ class ExitWeaveManager:
                 "ip_type_confidence": node.get("ip_type_confidence", "low"),
                 "ip_type_sources": node.get("ip_type_sources", []),
             }
+            self._write_access_file(self.exit)
         protocol_error = self._start_protocol_safely(protocol_credentials)
         with self.lock:
             if self.exit:
                 self.exit['protocol_error'] = protocol_error
+                self._write_access_file(self.exit)
         self._refresh_subscription_safely()
         self._event(f"已连接 {node.get('hostname')}，SOCKS5 监听 {proxy['listen_host']}:{port}")
         return self._public_exit() or {}
@@ -158,6 +205,7 @@ class ExitWeaveManager:
             socks, self.socks = self.socks, None
             had_exit = self.exit is not None or self.tunnel.active_node() is not None
             self.exit = None
+            self._clear_access_file()
         if socks:
             socks.stop()
         self.protocols.stop()
@@ -243,6 +291,7 @@ class ExitWeaveManager:
             current = self.tunnel.status()
             if self.exit and current["status"] != "up":
                 self.exit = None
+                self._clear_access_file()
                 socks, self.socks = self.socks, None
                 if socks:
                     threading.Thread(target=socks.stop, daemon=True).start()

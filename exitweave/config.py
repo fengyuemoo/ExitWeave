@@ -19,6 +19,7 @@ UPDATE_GITHUB_API = "https://api.github.com/repos/fengyuemoo/ExitWeave/commits/m
 UI_PORT = int(os.environ.get("EXITWEAVE_UI_PORT", "8787"))
 UI_HOST = os.environ.get("EXITWEAVE_UI_HOST", "127.0.0.1")
 ADMIN_TOKEN = os.environ.get("EXITWEAVE_ADMIN_TOKEN", "")
+PANEL_DOMAIN = os.environ.get("EXITWEAVE_PANEL_DOMAIN", "").strip().lower().rstrip(".")
 
 # SOCKS5 出口端口基准（每条隧道在此基础上自动递增）
 PROXY_BASE_PORT = int(os.environ.get("EXITWEAVE_PROXY_BASE_PORT", "20000"))
@@ -56,6 +57,9 @@ ASN_CACHE_TTL = int(os.environ.get("EXITWEAVE_ASN_CACHE_TTL", "604800"))
 # ── SOCKS5 服务端相关 ---------------------------------------
 # SOCKS5 最大并发连接数
 SOCKS_MAX_CONNECTIONS = int(os.environ.get("EXITWEAVE_SOCKS_MAX_CONNS", "256"))
+
+# Proxy egress interface. OpenVPN uses tun0 by default on the supported VPS.
+PROXY_INTERFACE = os.environ.get("EXITWEAVE_PROXY_INTERFACE", "tun0").strip()
 
 # sing-box 协议服务端口。三个协议使用不同端口，避免互相抢占监听端口。
 VLESS_PORT = int(os.environ.get("EXITWEAVE_VLESS_PORT", "20001"))
