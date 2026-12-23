@@ -90,6 +90,14 @@ class NodeParsingTests(unittest.TestCase):
 
         self.assertIn("https://example.invalid/api", captured.output[0])
 
+    def test_bound_https_handler_uses_supported_ssl_options(self):
+        handler = nodes._BoundHTTPSHandler("172.26.0.92")
+        with patch.object(handler, "do_open", return_value="ok") as do_open:
+            self.assertEqual(handler.https_open(object()), "ok")
+
+        self.assertIs(do_open.call_args.kwargs["context"], handler.context)
+        self.assertTrue(do_open.call_args.kwargs["check_hostname"])
+
 
 if __name__ == "__main__":
     unittest.main()
