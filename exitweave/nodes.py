@@ -157,7 +157,6 @@ class _BoundHTTPSHandler(urllib.request.HTTPSHandler):
             ),
             request,
             context=self.context,
-            check_hostname=True,
         )
 
 
