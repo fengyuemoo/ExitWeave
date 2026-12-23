@@ -152,7 +152,20 @@ class ExitWeaveManager:
         node = self.classify_one(node_id)
         if self.residential_only and node.get("ip_type") != "residential":
             raise ValueError("已开启仅家宽筛选，该节点类型不符合条件")
-        self.disconnect()
+        # Keep the public protocol endpoint and its credentials while switching
+        # the VPN underneath it. Clients such as v2rayN keep using the same
+        # VLESS link during a node switch. A full disconnect here would stop
+        # sing-box and invalidate those clients before the replacement tunnel
+        # is ready, which makes the panel and browser observe a transient 503.
+        previous_credentials = None
+        protocol_running = False
+        with self.lock:
+            if self.exit:
+                previous_credentials = {key: self.exit[key] for key in (
+                    'vless_uuid', 'vmess_uuid', 'trojan_password', 'subscription_token'
+                )}
+                protocol_running = bool(self.protocols.status().get('available'))
+        self._disconnect(stop_protocol=False)
         hostname = str(node.get("hostname") or node_id)
         self._event(f"正在连接 {hostname}")
         try:
@@ -161,7 +174,7 @@ class ExitWeaveManager:
             username = "ew" + secrets.token_urlsafe(6).replace("-", "a").replace("_", "b")[:8]
             password = secrets.token_urlsafe(18)
             proxy = self.proxy_settings.snapshot()
-            protocol_credentials = self.protocols.new_credentials()
+            protocol_credentials = previous_credentials or self.protocols.new_credentials()
             socks = Socks5Server(port, username, password,
                                  tunnel_ready=lambda: self.tunnel.status()["status"] == "up",
                                  host=proxy['listen_host'],
@@ -170,6 +183,10 @@ class ExitWeaveManager:
                                  outbound_interface=config.PROXY_INTERFACE)
             socks.start()
         except Exception as exc:
+            # The replacement tunnel did not become usable. Do not leave the
+            # old protocol gateway serving credentials for an absent or failed
+            # VPN exit. An explicit reconnect can create a clean gateway.
+            self.protocols.stop()
             self.tunnel.disconnect()
             self._event(f"连接 {hostname} 失败：{exc}")
             raise
@@ -187,7 +204,7 @@ class ExitWeaveManager:
                 "ip_type_sources": node.get("ip_type_sources", []),
             }
             self._write_access_file(self.exit)
-        protocol_error = self._start_protocol_safely(protocol_credentials)
+        protocol_error = '' if protocol_running else self._start_protocol_safely(protocol_credentials)
         with self.lock:
             if self.exit:
                 self.exit['protocol_error'] = protocol_error
@@ -200,7 +217,7 @@ class ExitWeaveManager:
         with self._connection_lock:
             self._disconnect()
 
-    def _disconnect(self) -> None:
+    def _disconnect(self, stop_protocol: bool = True) -> None:
         with self.lock:
             socks, self.socks = self.socks, None
             had_exit = self.exit is not None or self.tunnel.active_node() is not None
@@ -208,7 +225,8 @@ class ExitWeaveManager:
             self._clear_access_file()
         if socks:
             socks.stop()
-        self.protocols.stop()
+        if stop_protocol:
+            self.protocols.stop()
         self.tunnel.disconnect()
         if had_exit:
             self._event("已断开当前出口")
