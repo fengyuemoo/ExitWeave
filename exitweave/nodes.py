@@ -9,8 +9,10 @@ from __future__ import annotations
 import base64
 import concurrent.futures
 import csv
+import http.client
 import ipaddress
 import json
+import logging
 import os
 import re
 import tempfile
@@ -23,6 +25,9 @@ from pathlib import Path
 from typing import Any
 
 from . import config
+from . import management_route
+
+logger = logging.getLogger(__name__)
 
 IP_CACHE_FILE = config.DATA_DIR / "ip_cache.json"
 IP_CACHE_TTL = 7 * 24 * 60 * 60
@@ -124,6 +129,53 @@ def _read_snapshot(path: Path) -> str:
     return path.read_text(encoding="utf-8-sig", errors="replace")
 
 
+class _BoundHTTPHandler(urllib.request.HTTPHandler):
+    def __init__(self, source_address: str):
+        super().__init__()
+        self.source_address = source_address
+
+    def http_open(self, request):
+        return self.do_open(
+            lambda host, **kwargs: http.client.HTTPConnection(
+                host, source_address=(self.source_address, 0), **kwargs
+            ),
+            request,
+        )
+
+
+class _BoundHTTPSHandler(urllib.request.HTTPSHandler):
+    def __init__(self, source_address: str):
+        super().__init__()
+        self.source_address = source_address
+
+    def https_open(self, request):
+        return self.do_open(
+            lambda host, **kwargs: http.client.HTTPSConnection(
+                host, source_address=(self.source_address, 0), **kwargs
+            ),
+            request,
+            context=self._context,
+            check_hostname=self._check_hostname,
+        )
+
+
+def management_source() -> str | None:
+    """Find the VPS uplink address preserved by the management route."""
+    return management_route.management_source_address()
+
+
+def _urlopen(request: urllib.request.Request, timeout: float,
+             source_address: str | None = None):
+    if not source_address:
+        return urllib.request.urlopen(request, timeout=timeout)
+    opener = urllib.request.build_opener(
+        urllib.request.ProxyHandler({}),
+        _BoundHTTPHandler(source_address),
+        _BoundHTTPSHandler(source_address),
+    )
+    return opener.open(request, timeout=timeout)
+
+
 def fetch_candidates() -> list[dict[str, Any]]:
     """尝试本地 CSV、配置的 HTTPS 镜像和 VPNGate API。"""
     sources: list[tuple[str, bool]] = []
@@ -133,13 +185,14 @@ def fetch_candidates() -> list[dict[str, Any]]:
         sources.append((config.VPNGATE_MIRROR_HTTPS_URL, False))
     if config.VPNGATE_API_HTTPS_URL:
         sources.append((config.VPNGATE_API_HTTPS_URL, False))
+    source_address = management_source()
     for source, local in sources:
         try:
             if local:
                 text = _read_snapshot(Path(source))
             else:
                 request = urllib.request.Request(source, headers={"User-Agent": "ExitWeave/0.1"})
-                with urllib.request.urlopen(request, timeout=20) as response:
+                with _urlopen(request, timeout=20, source_address=source_address) as response:
                     text = response.read(32 * 1024 * 1024).decode("utf-8-sig", errors="replace")
             rows = parse_vpngate_rows(text)
             nodes = []
@@ -151,8 +204,11 @@ def fetch_candidates() -> list[dict[str, Any]]:
                     nodes.append(node)
             if nodes:
                 return nodes
-        except (OSError, urllib.error.URLError, TimeoutError, ValueError):
+        except (OSError, urllib.error.URLError, TimeoutError, ValueError) as exc:
+            logger.warning("节点源不可用 source=%s error=%s: %s", source, type(exc).__name__, exc)
             continue
+        if not nodes:
+            logger.warning("节点源返回 0 个有效节点 source=%s", source)
     return []
 
 

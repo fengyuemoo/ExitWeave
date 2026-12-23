@@ -92,6 +92,23 @@ def _rule_parts(line: str) -> tuple[str, str | None, str | None]:
     return priority, source, table
 
 
+def management_source_address(run: Command = _run_ip) -> str | None:
+    """Return the IPv4 source protected by ExitWeave's management rule."""
+    try:
+        rules = run(["-4", "rule", "show"])
+    except (OSError, RuntimeError, ValueError):
+        return None
+    for line in rules.splitlines():
+        priority, source, table = _rule_parts(line)
+        if priority != PRIORITY or table != TABLE or not source or source == "all":
+            continue
+        try:
+            return str(ipaddress.ip_interface(source).ip)
+        except ValueError:
+            continue
+    return None
+
+
 def configure(run: Command = _run_ip, set_rp_filter: Callable[[str], None] = _run_sysctl) -> tuple[str, str, str | None, str]:
     """Install and verify a reserved source-policy route before starting OpenVPN."""
     with _CONFIGURE_LOCK:
