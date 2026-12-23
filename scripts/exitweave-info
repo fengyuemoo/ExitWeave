@@ -1,0 +1,68 @@
+#!/usr/bin/env bash
+set -Eeuo pipefail
+
+ENV_FILE="/etc/exitweave/exitweave.env"
+INSTALL_DIR="/opt/ExitWeave"
+DATA_DIR="$INSTALL_DIR/data"
+
+if [[ "$EUID" -ne 0 ]]; then
+  printf '请使用 sudo exitweave-info 运行。\n' >&2
+  exit 1
+fi
+
+get_env() {
+  local key="$1"
+  if [[ -r "$ENV_FILE" ]]; then
+    awk -F= -v key="$key" '$1 == key {sub(/^[^=]*=/, ""); print; exit}' "$ENV_FILE"
+  fi
+}
+
+token="$(get_env EXITWEAVE_ADMIN_TOKEN)"
+domain="$(get_env EXITWEAVE_PANEL_DOMAIN)"
+port="$(get_env EXITWEAVE_UI_PORT)"
+port="${port:-8787}"
+public_ip="$(get_env EXITWEAVE_PUBLIC_IP)"
+
+printf 'ExitWeave 信息\n'
+if [[ -n "$domain" ]]; then
+  printf '面板地址：http://%s:%s/\n' "$domain" "$port"
+elif [[ -n "$public_ip" ]]; then
+  printf '面板地址：http://%s:%s/\n' "$public_ip" "$port"
+else
+  printf '面板地址：http://<VPS公网IP>:%s/\n' "$port"
+fi
+printf '管理令牌：%s\n' "${token:-未找到，请检查 $ENV_FILE}"
+
+ACCESS_FILE="$DATA_DIR/active-access.json"
+if [[ -r "$ACCESS_FILE" ]]; then
+  python3 - "$ACCESS_FILE" <<'PY'
+import json
+import sys
+from pathlib import Path
+
+path = Path(sys.argv[1])
+try:
+    data = json.loads(path.read_text(encoding='utf-8'))
+except (OSError, ValueError) as exc:
+    print(f'当前出口凭据：无法读取（{exc}）')
+    raise SystemExit(0)
+print('')
+print('当前 SOCKS5 出口')
+print(f"地址：{data.get('proxy_host') or '127.0.0.1'}:{data.get('proxy_port') or '未知'}")
+print(f"用户名：{data.get('username') or '未知'}")
+print(f"密码：{data.get('password') or '未知'}")
+links = data.get('protocol_links') or {}
+if links:
+    print('')
+    print('当前协议链接')
+    for name, link in links.items():
+        print(f'{name}：{link}')
+    if data.get('subscription_url'):
+        print(f"订阅链接：{data['subscription_url']}")
+print('')
+print('当前出口凭据只在 VPN 节点已连接时存在。断开出口或服务重启后，旧凭据会失效。')
+PY
+else
+  printf '\n当前没有活动出口，暂时没有 SOCKS5 用户名和密码。\n'
+  printf '请先在面板连接一个 VPN 节点，再运行 sudo exitweave-info。\n'
+fi
