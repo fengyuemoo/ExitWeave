@@ -108,6 +108,15 @@ class SocksProtocolTests(unittest.TestCase):
                            + self.echo.server_address[1].to_bytes(2, 'big'))
             self.assertEqual(client.recv(10)[1], 4)
 
+    def test_ipv6_destination_is_rejected_to_prevent_native_ipv6_leak(self):
+        with socket.create_connection(("127.0.0.1", self.port)) as client:
+            client.sendall(b"\x05\x01\x02")
+            self.assertEqual(client.recv(2), b"\x05\x02")
+            client.sendall(b"\x01\x04user\x08password")
+            self.assertEqual(client.recv(2), b"\x01\x00")
+            client.sendall(b"\x05\x01\x00\x04" + (b"\x00" * 16) + b"\x01\xbb")
+            self.assertEqual(client.recv(10)[1], 8)
+
 
 if __name__ == "__main__":
     unittest.main()
