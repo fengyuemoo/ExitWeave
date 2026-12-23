@@ -32,6 +32,9 @@ class TunnelManager:
         self._node: dict[str, Any] | None = None
         self._log: list[str] = []
         self._connected_at: float | None = None
+        # Monotonic across reconnects and manual switches, even if tun0 keeps
+        # the same name. Consumers must recreate device-bound sockets.
+        self._generation = 0
 
     @staticmethod
     def supported() -> tuple[bool, str]:
@@ -51,6 +54,7 @@ class TunnelManager:
                 "node_id": self._node.get("id") if self._node else None,
                 "hostname": self._node.get("hostname") if self._node else None,
                 "connected_at": self._connected_at,
+                "generation": self._generation,
                 "error": self._log[-1] if self._log and not alive else "",
                 "log": self._log[-20:],
             }
@@ -93,10 +97,9 @@ class TunnelManager:
             while time.monotonic() < deadline:
                 if process.poll() is not None:
                     raise TunnelError("OpenVPN 进程退出：" + " | ".join(self._log[-5:]))
-                if any("Initialization Sequence Completed" in line for line in self._log):
-                    with self._lock:
-                        self._connected_at = time.time()
-                    return
+                with self._lock:
+                    if self._process is process and self._connected_at is not None:
+                        return
                 time.sleep(0.1)
             raise TunnelError("等待 OpenVPN 握手超时")
         except Exception:
@@ -108,8 +111,20 @@ class TunnelManager:
             return
         for line in process.stdout:
             with self._lock:
+                # A terminated reader can still drain buffered output. It
+                # must not change the replacement process's readiness.
+                if process is not self._process:
+                    return
                 self._log.append(line.rstrip())
                 self._log = self._log[-100:]
+                if "Initialization Sequence Completed" in line:
+                    self._connected_at = time.time()
+                    self._generation += 1
+                elif any(marker in line for marker in (
+                    'process restarting', 'Restart pause,',
+                    'Closing TUN/TAP interface', 'TUN/TAP device ',
+                )):
+                    self._connected_at = None
 
     def disconnect(self) -> None:
         with self._lock:

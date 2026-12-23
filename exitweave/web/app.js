@@ -359,8 +359,11 @@ function render(data) {
   $('active-exit').classList.toggle('hidden', !activeExit);
   $('protocol-links').classList.toggle('hidden', !state.shown || !state.credentialData?.protocol_available);
   if (state.shown && state.credentialData?.protocol_available) renderProtocolLinks(state.credentialData);
-  $('connection-pill').textContent = activeExit ? '出口已连接' : '尚未连接';
-  $('connection-pill').className = 'pill ' + (activeExit ? 'good' : 'muted');
+  const tunnelState = data.tunnel_status || (activeExit ? 'up' : 'down');
+  $('connection-pill').textContent = tunnelState === 'connecting' ? '出口重连中'
+    : activeExit && tunnelState === 'up' ? '出口已连接' : '尚未连接';
+  $('connection-pill').className = 'pill ' + (tunnelState === 'connecting' ? 'working'
+    : activeExit && tunnelState === 'up' ? 'good' : 'muted');
   if (activeExit) {
     $('current-node').textContent = activeExit.hostname || '活动出口';
     $('current-ip').textContent = (activeExit.ip || '—') + ' · '

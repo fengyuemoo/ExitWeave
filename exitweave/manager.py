@@ -37,6 +37,8 @@ class ExitWeaveManager:
         self.subscription_server: Any = None
         self._stop = threading.Event()
         self._classifier: threading.Thread | None = None
+        self._protocol_generation: int | None = None
+        self._protocol_retry_at = 0.0
         self._clear_access_file()
 
     @property
@@ -88,6 +90,7 @@ class ExitWeaveManager:
     def start(self) -> None:
         threading.Thread(target=self.refresh, daemon=True).start()
         threading.Thread(target=self._refresh_loop, daemon=True).start()
+        threading.Thread(target=self._tunnel_loop, daemon=True).start()
 
     def close(self) -> None:
         self._stop.set()
@@ -96,6 +99,57 @@ class ExitWeaveManager:
     def _refresh_loop(self) -> None:
         while not self._stop.wait(max(60, config.FETCH_INTERVAL)):
             self.refresh()
+
+    def _tunnel_loop(self) -> None:
+        while not self._stop.wait(1):
+            try:
+                self._check_tunnel()
+            except Exception as exc:
+                self._event(f'隧道恢复检查失败：{exc}')
+                # Filesystem or status failures must not kill the watchdog
+                # or produce a new event every second.
+                self._stop.wait(5)
+
+    def _check_tunnel(self) -> None:
+        # Serialize with manual connect/disconnect and configuration changes.
+        # No snapshot request is required to recover an unattended gateway.
+        with self._connection_lock:
+            if self._stop.is_set():
+                return
+            with self.lock:
+                if not self.exit:
+                    return
+                current = self.tunnel.status()
+                if current['status'] == 'down':
+                    self._disconnect()
+                    return
+                self.exit['status'] = current['status']
+                if current['status'] != 'up':
+                    return
+                generation = current.get('generation', 0)
+                if generation == self._protocol_generation:
+                    return
+                if time.monotonic() < self._protocol_retry_at:
+                    return
+                credentials = {key: self.exit[key] for key in (
+                    'vless_uuid', 'vmess_uuid', 'trojan_password', 'subscription_token'
+                )}
+            # A deployment with only SOCKS5 intentionally has no protocol
+            # domain. Do not try to start optional gateways every five seconds.
+            if not self._safe_protocol_settings().get('domain'):
+                return
+            self._event('检测到 OpenVPN 重连完成，正在恢复协议服务（保留原凭据）')
+            error = self._start_protocol_safely(credentials)
+            self._protocol_retry_at = time.monotonic() + 5
+            if not error:
+                self._protocol_generation = generation
+            with self.lock:
+                self.exit['protocol_error'] = error
+                self._write_access_file(self.exit)
+            if error:
+                self._event(f'协议服务恢复失败，将重试：{error}')
+            else:
+                self._event('协议服务已在重连后的隧道上恢复，原协议配置和订阅令牌保持不变')
 
     def refresh(self) -> None:
         with self.lock:
@@ -202,7 +256,11 @@ class ExitWeaveManager:
             self._write_access_file(self.exit)
         # The gateway was stopped during handoff, so always start it after the
         # replacement tunnel is ready, while reusing the preserved credentials.
+        generation = self.tunnel.status().get('generation', 0)
         protocol_error = self._start_protocol_safely(protocol_credentials)
+        if not protocol_error:
+            self._protocol_generation = generation
+        self._protocol_retry_at = time.monotonic() + 5
         if protocol_error:
             self._event(f'OpenVPN 已连接，但协议服务未就绪：{protocol_error}')
         with self.lock:
@@ -218,6 +276,8 @@ class ExitWeaveManager:
             self._disconnect()
 
     def _disconnect(self) -> None:
+        self._protocol_generation = None
+        self._protocol_retry_at = 0.0
         with self.lock:
             socks, self.socks = self.socks, None
             had_exit = self.exit is not None or self.tunnel.active_node() is not None
@@ -306,13 +366,11 @@ class ExitWeaveManager:
     def snapshot(self) -> dict[str, Any]:
         with self.lock:
             current = self.tunnel.status()
-            if self.exit and current["status"] != "up":
-                self.exit = None
-                self._clear_access_file()
-                socks, self.socks = self.socks, None
-                if socks:
-                    threading.Thread(target=socks.stop, daemon=True).start()
-                threading.Thread(target=self.protocols.stop, daemon=True).start()
+            # Reads must not tear down a gateway during OpenVPN's soft
+            # reconnect, or race the start of a replacement connection.
+            public_exit = self._public_exit()
+            if public_exit:
+                public_exit['status'] = current['status']
             supported, reason = self.tunnel.supported()
             visible = nodes.filter_candidates(self.nodes, self.residential_only)
             return {
@@ -321,7 +379,7 @@ class ExitWeaveManager:
                 "refreshing": self.refreshing, "last_refresh": self.last_refresh,
                 "source": self.source, "source_stale": bool(self.last_refresh and time.time() - self.last_refresh > config.FETCH_INTERVAL * 2),
                 "error": self.error, "nodes": [self._public_node(n) for n in visible],
-                "exit": self._public_exit() if self.exit else None, "events": list(self.events),
+                "exit": public_exit, "events": list(self.events),
                 "tunnel_status": current["status"], "tunnel_log": current.get("log", []),
                 "update": self.updater.snapshot(),
                 'proxy_settings': self.proxy_settings.snapshot(),
