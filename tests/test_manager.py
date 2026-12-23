@@ -1,10 +1,68 @@
 import unittest
+from unittest.mock import patch
 
 from exitweave import config
 from exitweave.manager import ExitWeaveManager
 
 
 class ManagerTests(unittest.TestCase):
+    def test_switching_nodes_keeps_running_vless_gateway_and_credentials(self):
+        class FakeProtocols:
+            def __init__(self):
+                self.running = False
+                self.start_calls = []
+                self.stop_calls = 0
+                self.credentials = {
+                    'vless_uuid': 'stable-vless',
+                    'vmess_uuid': 'stable-vmess',
+                    'trojan_password': 'stable-trojan',
+                    'subscription_token': 'stable-subscription',
+                }
+
+            def new_credentials(self):
+                return dict(self.credentials)
+
+            def settings(self):
+                return {'domain': ''}
+
+            def status(self):
+                return {'available': self.running, 'domain': '', 'error': '', 'log': []}
+
+            def start(self, domain, credentials):
+                self.start_calls.append(dict(credentials))
+                self.running = True
+                return ''
+
+            def stop(self):
+                self.stop_calls += 1
+                self.running = False
+
+            def links(self, domain, socks):
+                return {}
+
+        manager = ExitWeaveManager()
+        protocols = FakeProtocols()
+        manager.protocols = protocols
+        manager.tunnel.supported = lambda: (True, '')
+        manager.tunnel.connect = lambda _: None
+        manager.tunnel.status = lambda: {'status': 'up'}
+        manager.classify_one = lambda node_id: {
+            'id': node_id, 'hostname': node_id, 'ip': '192.0.2.9',
+        }
+        self.addCleanup(manager.close)
+
+        with patch.object(config, 'PROXY_BASE_PORT', 0):
+            manager.connect('first')
+            first_credentials = dict(manager.exit)
+            manager.connect('second')
+
+        self.assertEqual(len(protocols.start_calls), 1)
+        self.assertEqual(protocols.stop_calls, 0)
+        self.assertEqual(manager.exit['vless_uuid'], first_credentials['vless_uuid'])
+        self.assertEqual(manager.exit['vmess_uuid'], first_credentials['vmess_uuid'])
+        self.assertEqual(manager.exit['trojan_password'], first_credentials['trojan_password'])
+        self.assertEqual(manager.exit['subscription_token'], first_credentials['subscription_token'])
+
     def test_snapshot_redacts_proxy_credentials(self):
         manager = ExitWeaveManager()
         manager.exit = {
@@ -20,6 +78,46 @@ class ManagerTests(unittest.TestCase):
         self.assertEqual(snapshot["tunnel_status"], "up")
         self.assertEqual(snapshot["tunnel_log"], ["OpenVPN diagnostic line"])
         self.assertEqual(manager.credentials()["password"], "secret-password")
+
+    def test_failed_switch_stops_protocol_gateway(self):
+        class FakeProtocols:
+            def __init__(self):
+                self.stop_calls = 0
+
+            def status(self):
+                return {'available': True}
+
+            def stop(self):
+                self.stop_calls += 1
+
+        manager = ExitWeaveManager()
+        protocols = FakeProtocols()
+        manager.protocols = protocols
+        manager.classify_one = lambda _: {
+            'id': 'replacement', 'hostname': 'replacement', 'ip': '192.0.2.10',
+        }
+        manager.tunnel.supported = lambda: (True, '')
+        manager.tunnel.connect = lambda _: (_ for _ in ()).throw(RuntimeError('handshake failed'))
+        manager.exit = {
+            'node_id': 'old', 'vless_uuid': 'stable-vless',
+            'vmess_uuid': 'stable-vmess', 'trojan_password': 'stable-trojan',
+            'subscription_token': 'stable-subscription',
+        }
+
+        with self.assertRaisesRegex(RuntimeError, 'handshake failed'):
+            manager.connect('replacement')
+
+        self.assertEqual(protocols.stop_calls, 1)
+        self.assertIsNone(manager.exit)
+        manager.close()
+
+    def test_explicit_disconnect_stops_protocol_gateway(self):
+        manager = ExitWeaveManager()
+        calls = []
+        manager.protocols.stop = lambda: calls.append('stopped')
+        manager.disconnect()
+        self.assertEqual(calls, ['stopped'])
+        manager.close()
 
     def test_proxy_server_is_bound_to_the_vpn_interface(self):
         manager = ExitWeaveManager()
