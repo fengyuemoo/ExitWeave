@@ -70,12 +70,13 @@
   </dialog>
   <dialog id="logs-dialog" class="utility-dialog logs-dialog" aria-labelledby="logs-heading" aria-describedby="logs-description">
     <div class="dialog-header"><div><p class="eyebrow">诊断信息</p><h2 id="logs-heading">连接日志</h2></div><button class="button secondary dialog-close" type="button" data-close-dialog="logs-dialog" aria-label="关闭连接日志">关闭</button></div>
-    <p id="logs-description" class="quiet">显示 ExitWeave 事件和最近的 OpenVPN 输出。日志保存在内存中，服务重启后会清空。</p>
+    <p id="logs-description" class="quiet">显示 ExitWeave 事件、OpenVPN 和 sing-box 输出。隧道已连接仅代表 OpenVPN 握手完成，协议进程运行也不保证目标网站可达。日志保存在内存中，服务重启后会清空。分享日志前请遮掉凭据和订阅链接。</p>
     <div class="log-columns">
       <div><h3>ExitWeave 事件</h3><ol id="event-log" class="log-list"><li class="log-empty">暂无事件</li></ol></div>
       <div><h3>OpenVPN 输出</h3><pre id="openvpn-log" class="log-output">暂无 OpenVPN 输出</pre></div>
+      <div><h3>sing-box 输出</h3><pre id="protocol-log" class="log-output">暂无 sing-box 输出</pre></div>
     </div>
-    <div class="dialog-footer"><span id="tunnel-state" class="pill muted">隧道未连接</span></div>
+    <div class="dialog-footer"><span id="protocol-state" class="pill muted">协议服务未运行</span><span id="tunnel-state" class="pill muted">隧道未连接</span></div>
   </dialog>
   <dialog id="update-dialog" class="utility-dialog update-dialog" aria-labelledby="update-heading" aria-describedby="update-message">
     <div class="dialog-header"><div><p class="eyebrow">系统维护</p><h2 id="update-heading">版本更新</h2></div><button class="button secondary dialog-close" type="button" data-close-dialog="update-dialog" aria-label="关闭版本更新">关闭</button></div>

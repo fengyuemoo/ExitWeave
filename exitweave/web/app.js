@@ -166,6 +166,13 @@ function renderLogs(data) {
   )).join('') : '<li class="log-empty">暂无事件</li>';
   const lines = data.tunnel_log || [];
   $('openvpn-log').textContent = lines.length ? lines.join('\n') : '暂无 OpenVPN 输出';
+  const protocol = data.protocol_status || {};
+  const protocolLines = [protocol.error, ...(protocol.log || [])].filter(Boolean);
+  $('protocol-log').textContent = protocolLines.length
+    ? protocolLines.join('\n') : '暂无 sing-box 输出';
+  $('protocol-state').textContent = protocol.available
+    ? '协议进程正在运行' : '协议服务未运行';
+  $('protocol-state').className = 'pill ' + (protocol.available ? 'good' : 'muted');
   const status = data.tunnel_status || 'down';
   $('tunnel-state').textContent = status === 'up' ? '隧道已连接'
     : status === 'connecting' ? '正在握手' : '隧道未连接';

@@ -152,20 +152,16 @@ class ExitWeaveManager:
         node = self.classify_one(node_id)
         if self.residential_only and node.get("ip_type") != "residential":
             raise ValueError("已开启仅家宽筛选，该节点类型不符合条件")
-        # Keep the public protocol endpoint and its credentials while switching
-        # the VPN underneath it. Clients such as v2rayN keep using the same
-        # VLESS link during a node switch. A full disconnect here would stop
-        # sing-box and invalidate those clients before the replacement tunnel
-        # is ready, which makes the panel and browser observe a transient 503.
+        # Keep the public protocol credentials while switching the VPN
+        # underneath it. Restart sing-box after the new tunnel is ready to
+        # recreate outbound sockets against the replacement interface.
         previous_credentials = None
-        protocol_running = False
         with self.lock:
             if self.exit:
                 previous_credentials = {key: self.exit[key] for key in (
                     'vless_uuid', 'vmess_uuid', 'trojan_password', 'subscription_token'
                 )}
-                protocol_running = bool(self.protocols.status().get('available'))
-        self._disconnect(stop_protocol=False)
+        self._disconnect()
         hostname = str(node.get("hostname") or node_id)
         self._event(f"正在连接 {hostname}")
         try:
@@ -204,7 +200,11 @@ class ExitWeaveManager:
                 "ip_type_sources": node.get("ip_type_sources", []),
             }
             self._write_access_file(self.exit)
-        protocol_error = '' if protocol_running else self._start_protocol_safely(protocol_credentials)
+        # The gateway was stopped during handoff, so always start it after the
+        # replacement tunnel is ready, while reusing the preserved credentials.
+        protocol_error = self._start_protocol_safely(protocol_credentials)
+        if protocol_error:
+            self._event(f'OpenVPN 已连接，但协议服务未就绪：{protocol_error}')
         with self.lock:
             if self.exit:
                 self.exit['protocol_error'] = protocol_error
@@ -217,7 +217,7 @@ class ExitWeaveManager:
         with self._connection_lock:
             self._disconnect()
 
-    def _disconnect(self, stop_protocol: bool = True) -> None:
+    def _disconnect(self) -> None:
         with self.lock:
             socks, self.socks = self.socks, None
             had_exit = self.exit is not None or self.tunnel.active_node() is not None
@@ -225,8 +225,7 @@ class ExitWeaveManager:
             self._clear_access_file()
         if socks:
             socks.stop()
-        if stop_protocol:
-            self.protocols.stop()
+        self.protocols.stop()
         self.tunnel.disconnect()
         if had_exit:
             self._event("已断开当前出口")

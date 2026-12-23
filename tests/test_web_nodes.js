@@ -53,3 +53,26 @@ test('SOCKS5 address uses the configured VPS host and active port', () => {
     "; result = proxyAddress({ proxy_host: 'proxy.example.com', port: 20000 });", context);
   assert.equal(context.result, 'proxy.example.com:20000');
 });
+
+test('connection logs show protocol errors even while OpenVPN is connected', () => {
+  const start = app.indexOf('function renderLogs(data)');
+  const end = app.indexOf('\nfunction renderUpdate', start);
+  const elements = Object.fromEntries(
+    ['event-log', 'openvpn-log', 'protocol-log', 'protocol-state', 'tunnel-state']
+      .map(id => [id, {}])
+  );
+  const context = { $: id => elements[id], esc: String };
+  vm.runInNewContext(app.slice(start, end) + `
+    renderLogs({
+      tunnel_status: 'up',
+      protocol_status: { available: false, error: 'sing-box exited',
+        log: ['bind: no such device'] }
+    });
+  `, context);
+  assert.equal(elements['protocol-log'].textContent, 'sing-box exited\nbind: no such device');
+  assert.equal(elements['protocol-state'].textContent, '协议服务未运行');
+  assert.equal(elements['tunnel-state'].textContent, '隧道已连接');
+  vm.runInNewContext('renderLogs({ protocol_status: { available: true, log: [] } });', context);
+  assert.equal(elements['protocol-state'].textContent, '协议进程正在运行');
+  assert.equal(elements['protocol-log'].textContent, '暂无 sing-box 输出');
+});

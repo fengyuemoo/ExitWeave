@@ -6,12 +6,15 @@ from exitweave.manager import ExitWeaveManager
 
 
 class ManagerTests(unittest.TestCase):
-    def test_switching_nodes_keeps_running_vless_gateway_and_credentials(self):
+    def test_switching_nodes_restarts_gateway_with_same_credentials(self):
+        events = []
+
         class FakeProtocols:
             def __init__(self):
                 self.running = False
                 self.start_calls = []
                 self.stop_calls = 0
+                self.credential_calls = 0
                 self.credentials = {
                     'vless_uuid': 'stable-vless',
                     'vmess_uuid': 'stable-vmess',
@@ -20,6 +23,7 @@ class ManagerTests(unittest.TestCase):
                 }
 
             def new_credentials(self):
+                self.credential_calls += 1
                 return dict(self.credentials)
 
             def settings(self):
@@ -29,11 +33,13 @@ class ManagerTests(unittest.TestCase):
                 return {'available': self.running, 'domain': '', 'error': '', 'log': []}
 
             def start(self, domain, credentials):
+                events.append('protocol-start')
                 self.start_calls.append(dict(credentials))
                 self.running = True
                 return ''
 
             def stop(self):
+                events.append('protocol-stop')
                 self.stop_calls += 1
                 self.running = False
 
@@ -44,7 +50,7 @@ class ManagerTests(unittest.TestCase):
         protocols = FakeProtocols()
         manager.protocols = protocols
         manager.tunnel.supported = lambda: (True, '')
-        manager.tunnel.connect = lambda _: None
+        manager.tunnel.connect = lambda _: events.append('tunnel-ready')
         manager.tunnel.status = lambda: {'status': 'up'}
         manager.classify_one = lambda node_id: {
             'id': node_id, 'hostname': node_id, 'ip': '192.0.2.9',
@@ -54,10 +60,14 @@ class ManagerTests(unittest.TestCase):
         with patch.object(config, 'PROXY_BASE_PORT', 0):
             manager.connect('first')
             first_credentials = dict(manager.exit)
+            events.clear()
             manager.connect('second')
 
-        self.assertEqual(len(protocols.start_calls), 1)
-        self.assertEqual(protocols.stop_calls, 0)
+        self.assertEqual(events, ['protocol-stop', 'tunnel-ready', 'protocol-start'])
+        self.assertEqual(protocols.credential_calls, 1)
+        self.assertEqual(protocols.start_calls[0], protocols.start_calls[1])
+        self.assertEqual(len(protocols.start_calls), 2)
+        self.assertEqual(protocols.stop_calls, 2)
         self.assertEqual(manager.exit['vless_uuid'], first_credentials['vless_uuid'])
         self.assertEqual(manager.exit['vmess_uuid'], first_credentials['vmess_uuid'])
         self.assertEqual(manager.exit['trojan_password'], first_credentials['trojan_password'])
@@ -107,7 +117,7 @@ class ManagerTests(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, 'handshake failed'):
             manager.connect('replacement')
 
-        self.assertEqual(protocols.stop_calls, 1)
+        self.assertEqual(protocols.stop_calls, 2)
         self.assertIsNone(manager.exit)
         manager.close()
 
