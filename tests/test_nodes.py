@@ -96,7 +96,7 @@ class NodeParsingTests(unittest.TestCase):
             self.assertEqual(handler.https_open(object()), "ok")
 
         self.assertIs(do_open.call_args.kwargs["context"], handler.context)
-        self.assertTrue(do_open.call_args.kwargs["check_hostname"])
+        self.assertNotIn("check_hostname", do_open.call_args.kwargs)
 
 
 if __name__ == "__main__":
