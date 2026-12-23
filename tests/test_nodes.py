@@ -1,6 +1,9 @@
 import base64
+from pathlib import Path
 import unittest
+from unittest.mock import patch
 
+from exitweave import nodes
 from exitweave.nodes import classify_ip_type, decode_config, parse_ip_report, parse_remote, parse_vpngate_rows, public_ip, row_to_node
 
 
@@ -32,6 +35,60 @@ class NodeParsingTests(unittest.TestCase):
 
     def test_isp_alone_does_not_prove_residential(self):
         self.assertEqual(classify_ip_type({"isp": "Example ISP"})[0], "unknown")
+
+    def test_remote_node_source_uses_management_source_address(self):
+        config_text = "client\nremote 198.51.100.4 1194 udp\n"
+        encoded = base64.b64encode(config_text.encode()).decode()
+        body = (
+            "*vpn_servers\n"
+            "#HostName,IP,CountryLong,CountryShort,OpenVPN_ConfigData_Base64\n"
+            f"alpha,198.51.100.4,Japan,JP,{encoded}\n"
+        ).encode()
+
+        class Response:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+            def read(self, _limit):
+                return body
+
+        with (
+            patch.object(nodes.config, "VPNGATE_DATA_DIR", Path("Z:/missing-vpngate-data")),
+            patch.object(nodes.config, "VPNGATE_MIRROR_HTTPS_URL", None),
+            patch.object(nodes.config, "VPNGATE_API_HTTPS_URL", "https://example.invalid/api"),
+            patch.object(nodes, "management_source", return_value="172.26.0.92"),
+            patch.object(nodes, "_urlopen", return_value=Response()) as open_url,
+        ):
+            found = nodes.fetch_candidates()
+
+        self.assertEqual(len(found), 1)
+        self.assertEqual(open_url.call_args.kwargs["source_address"], "172.26.0.92")
+
+    def test_empty_node_source_is_logged_with_source_name(self):
+        class Response:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+            def read(self, _limit):
+                return b"*vpn_servers\n#HostName,IP\n"
+
+        with (
+            patch.object(nodes.config, "VPNGATE_DATA_DIR", Path("Z:/missing-vpngate-data")),
+            patch.object(nodes.config, "VPNGATE_MIRROR_HTTPS_URL", None),
+            patch.object(nodes.config, "VPNGATE_API_HTTPS_URL", "https://example.invalid/api"),
+            patch.object(nodes, "management_source", return_value=None),
+            patch.object(nodes, "_urlopen", return_value=Response()),
+            self.assertLogs(nodes.logger, level="WARNING") as captured,
+        ):
+            self.assertEqual(nodes.fetch_candidates(), [])
+
+        self.assertIn("https://example.invalid/api", captured.output[0])
 
 
 if __name__ == "__main__":
