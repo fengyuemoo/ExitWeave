@@ -39,6 +39,9 @@ class ExitWeaveManager:
         self._classifier: threading.Thread | None = None
         self._protocol_generation: int | None = None
         self._protocol_retry_at = 0.0
+        # Retain the public protocol identity across failed node selections.
+        # Explicit disconnect and process restart still invalidate it.
+        self._retained_protocol_credentials: dict[str, str] | None = None
         self._clear_access_file()
 
     @property
@@ -121,7 +124,7 @@ class ExitWeaveManager:
                     return
                 current = self.tunnel.status()
                 if current['status'] == 'down':
-                    self._disconnect()
+                    self._disconnect(preserve_credentials=True)
                     return
                 self.exit['status'] = current['status']
                 if current['status'] != 'up':
@@ -209,13 +212,7 @@ class ExitWeaveManager:
         # Keep the public protocol credentials while switching the VPN
         # underneath it. Restart sing-box after the new tunnel is ready to
         # recreate outbound sockets against the replacement interface.
-        previous_credentials = None
-        with self.lock:
-            if self.exit:
-                previous_credentials = {key: self.exit[key] for key in (
-                    'vless_uuid', 'vmess_uuid', 'trojan_password', 'subscription_token'
-                )}
-        self._disconnect()
+        self._disconnect(preserve_credentials=True)
         hostname = str(node.get("hostname") or node_id)
         self._event(f"正在连接 {hostname}")
         try:
@@ -224,7 +221,8 @@ class ExitWeaveManager:
             username = "ew" + secrets.token_urlsafe(6).replace("-", "a").replace("_", "b")[:8]
             password = secrets.token_urlsafe(18)
             proxy = self.proxy_settings.snapshot()
-            protocol_credentials = previous_credentials or self.protocols.new_credentials()
+            protocol_credentials = (self._retained_protocol_credentials
+                                    or self.protocols.new_credentials())
             socks = Socks5Server(port, username, password,
                                  tunnel_ready=lambda: self.tunnel.status()["status"] == "up",
                                  host=proxy['listen_host'],
@@ -235,12 +233,13 @@ class ExitWeaveManager:
         except Exception as exc:
             # The replacement tunnel did not become usable. Do not leave the
             # old protocol gateway serving credentials for an absent or failed
-            # VPN exit. An explicit reconnect can create a clean gateway.
+            # VPN exit. Keep the previous identity for the next node attempt.
             self.protocols.stop()
             self.tunnel.disconnect()
             self._event(f"连接 {hostname} 失败：{exc}")
             raise
         with self.lock:
+            self._retained_protocol_credentials = dict(protocol_credentials)
             self.socks = socks
             self.exit = {
                 "id": secrets.token_hex(8), "node_id": node_id, "hostname": node.get("hostname"),
@@ -275,10 +274,16 @@ class ExitWeaveManager:
         with self._connection_lock:
             self._disconnect()
 
-    def _disconnect(self) -> None:
+    def _disconnect(self, preserve_credentials: bool = False) -> None:
         self._protocol_generation = None
         self._protocol_retry_at = 0.0
         with self.lock:
+            if preserve_credentials:
+                keys = ('vless_uuid', 'vmess_uuid', 'trojan_password', 'subscription_token')
+                if self.exit and all(key in self.exit for key in keys):
+                    self._retained_protocol_credentials = {key: self.exit[key] for key in keys}
+            else:
+                self._retained_protocol_credentials = None
             socks, self.socks = self.socks, None
             had_exit = self.exit is not None or self.tunnel.active_node() is not None
             self.exit = None
