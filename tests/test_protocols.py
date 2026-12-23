@@ -36,7 +36,10 @@ class ProtocolGatewayTests(unittest.TestCase):
                          ['ws', 'ws', 'ws'])
         self.assertTrue(all(item['tls']['enabled'] for item in document['inbounds']))
         self.assertEqual(document['outbounds'][0]['bind_interface'], config.PROXY_INTERFACE)
-        self.assertEqual(document['outbounds'][0]['domain_strategy'], 'ipv4_only')
+        self.assertEqual(document['dns']['servers'][0], {'type': 'local', 'tag': 'local'})
+        self.assertEqual(document['outbounds'][0]['domain_resolver'],
+                         {'server': 'local', 'strategy': 'ipv4_only'})
+        self.assertNotIn('domain_strategy', document['outbounds'][0])
 
     def test_client_links_and_base64_subscription_are_generated(self):
         self.gateway.set_domain('proxy.example.com')
