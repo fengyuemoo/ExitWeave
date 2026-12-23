@@ -15,6 +15,7 @@ import json
 import logging
 import os
 import re
+import ssl
 import tempfile
 import threading
 import time
@@ -145,8 +146,9 @@ class _BoundHTTPHandler(urllib.request.HTTPHandler):
 
 class _BoundHTTPSHandler(urllib.request.HTTPSHandler):
     def __init__(self, source_address: str):
-        super().__init__()
         self.source_address = source_address
+        self.context = ssl.create_default_context()
+        super().__init__(context=self.context, check_hostname=True)
 
     def https_open(self, request):
         return self.do_open(
@@ -154,8 +156,8 @@ class _BoundHTTPSHandler(urllib.request.HTTPSHandler):
                 host, source_address=(self.source_address, 0), **kwargs
             ),
             request,
-            context=self._context,
-            check_hostname=self._check_hostname,
+            context=self.context,
+            check_hostname=True,
         )
 
 
