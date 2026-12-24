@@ -9,10 +9,12 @@ from __future__ import annotations
 import os
 import platform
 import shutil
+import socket
 import subprocess
 import tempfile
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
 
@@ -22,6 +24,27 @@ from .management_route import configure as configure_management_route
 
 class TunnelError(RuntimeError):
     pass
+
+
+def _check_egress(interface: str) -> None:
+    """Require a TCP connection through the VPN before accepting the tunnel."""
+    targets = ("1.1.1.1", "8.8.8.8", "9.9.9.9")
+
+    def probe(address: str) -> str:
+        try:
+            with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+                sock.settimeout(5)
+                sock.setsockopt(socket.SOL_SOCKET, socket.SO_BINDTODEVICE,
+                                interface.encode("ascii") + b"\0")
+                sock.connect((address, 443))
+            return ""
+        except OSError as exc:
+            return f"{address}:443 {exc}"
+
+    with ThreadPoolExecutor(max_workers=len(targets)) as pool:
+        errors = list(pool.map(probe, targets))
+    if all(errors):
+        raise TunnelError("OpenVPN 握手完成，但隧道出站探测失败：" + " | ".join(errors))
 
 
 class TunnelManager:
@@ -98,8 +121,13 @@ class TunnelManager:
                 if process.poll() is not None:
                     raise TunnelError("OpenVPN 进程退出：" + " | ".join(self._log[-5:]))
                 with self._lock:
-                    if self._process is process and self._connected_at is not None:
-                        return
+                    ready = self._process is process and self._connected_at is not None
+                if ready:
+                    _check_egress(config.PROXY_INTERFACE)
+                    with self._lock:
+                        if self._process is not process or self._connected_at is None or process.poll() is not None:
+                            raise TunnelError("出站探测期间 OpenVPN 已断开")
+                    return
                 time.sleep(0.1)
             raise TunnelError("等待 OpenVPN 握手超时")
         except Exception:
