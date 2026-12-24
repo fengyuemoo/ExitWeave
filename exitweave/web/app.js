@@ -418,6 +418,17 @@ async function refresh() {
     render(data);
   } catch (error) {
     if (state.connectionRequest || state.data?.connection_task?.running) {
+      const startedAt = state.connectionRequest?.started_at || 0;
+      if (startedAt && Date.now() - startedAt > 120000) {
+        // Backend task is long finished but panel traffic goes through the
+        // dead exit (503). Stop showing a stuck "switching" state forever.
+        state.connectionRequest = null;
+        sessionStorage.removeItem('exitweave-connection-request');
+        if (state.pendingAction?.type === 'connect') finishAction(state.pendingAction);
+        note('切换结果查询超时（面板可能正走已断开的出口）。请把面板域名加入 v2rayN 直连规则后刷新。', true);
+        renderRows(); syncActionButtons();
+        return;
+      }
       note('出口切换期间网络暂时中断，正在等待后台任务结果。');
       return;
     }
@@ -472,7 +483,7 @@ async function connect(id) {
   if (state.connectionRequest || state.data?.connection_task?.running) return;
   const action = beginAction('connect', id);
   if (!action) return;
-  const pending = { node_id: id, request_id: Date.now().toString(36) + '-'
+  const pending = { node_id: id, started_at: Date.now(), request_id: Date.now().toString(36) + '-'
     + Math.random().toString(36).slice(2) };
   state.connectionRequest = pending;
   sessionStorage.setItem('exitweave-connection-request', JSON.stringify(pending));

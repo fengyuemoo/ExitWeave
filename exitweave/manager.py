@@ -45,6 +45,13 @@ class ExitWeaveManager:
         self._connection_task: dict[str, Any] = {'state': 'idle', 'running': False}
         self._connection_requests: dict[str, dict[str, Any]] = {}
         self._connection_worker: threading.Thread | None = None
+        self._restore_delay = 2.0
+        self._restore_attempts = 3
+        self._fallback_limit = 5
+        self._egress_probe_interval = 30.0
+        self._egress_fail_threshold = 3
+        self._egress_failures = 0
+        self._egress_probe_at = 0.0
         self._clear_access_file()
 
     @property
@@ -130,6 +137,30 @@ class ExitWeaveManager:
                     self._disconnect(preserve_credentials=True)
                     return
                 self.exit['status'] = current['status']
+                if current['status'] != 'up':
+                    return
+            # OpenVPN process can stay alive while the tunnel silently stops
+            # forwarding (clients then see 503). Probe egress periodically
+            # and reconnect when it is dead.
+            if time.monotonic() >= self._egress_probe_at:
+                self._egress_probe_at = time.monotonic() + self._egress_probe_interval
+                if self.tunnel.egress_ok():
+                    self._egress_failures = 0
+                else:
+                    self._egress_failures += 1
+                    self._event(f'隧道出站探测失败（{self._egress_failures}/{self._egress_fail_threshold}）')
+                    if self._egress_failures >= self._egress_fail_threshold:
+                        self._egress_failures = 0
+                        node = self.tunnel.active_node()
+                        if node:
+                            self._event('隧道出站已无响应，正在自动重连出口')
+                            restored, note = self._restore_exit(node, '')
+                            self._event('自动重连结果' + note)
+                        return
+            with self.lock:
+                if not self.exit:
+                    return
+                current = self.tunnel.status()
                 if current['status'] != 'up':
                     return
                 generation = current.get('generation', 0)
@@ -262,14 +293,8 @@ class ExitWeaveManager:
                     with self.lock:
                         task.update(state='restoring', message=message + '，正在恢复原出口')
                     self._event(task['message'])
-                    try:
-                        self._connect(str(previous_node['id']), node=previous_node)
-                        restored = True
-                        message += '；已重新连接原出口'
-                        if self.exit and self.exit.get('protocol_error'):
-                            message += '，但协议服务尚未就绪：' + self.exit['protocol_error']
-                    except Exception as restore_error:
-                        message += f'；恢复原出口也失败：{restore_error}'
+                    restored, restore_note = self._restore_exit(previous_node, task['node_id'])
+                    message += restore_note
                 with self.lock:
                     task.update(state='failed', running=False, restored=restored, message=message)
                 self._event(message)
@@ -280,6 +305,46 @@ class ExitWeaveManager:
                 with self.lock:
                     task.update(state='succeeded', running=False, message=message)
                 self._event(message)
+
+    def _restore_exit(self, previous_node: dict[str, Any], failed_node_id: str) -> tuple[bool, str]:
+        """Retry the previous exit, then fall back to other nodes.
+
+        A single AUTH_FAILED on restore used to leave the VPS with no exit
+        and the protocol gateway stopped, which clients see as 503.
+        """
+        last_error: Exception | None = None
+        for attempt in range(1, self._restore_attempts + 1):
+            if self._stop.is_set():
+                break
+            try:
+                self._connect(str(previous_node['id']), node=previous_node)
+                note = '；已重新连接原出口'
+                if attempt > 1:
+                    note += f'（第 {attempt} 次尝试）'
+                if self.exit and self.exit.get('protocol_error'):
+                    note += '，但协议服务尚未就绪：' + self.exit['protocol_error']
+                return True, note
+            except Exception as exc:
+                last_error = exc
+                self._event(f'恢复原出口第 {attempt} 次失败：{exc}')
+                if attempt < self._restore_attempts:
+                    self._stop.wait(self._restore_delay)
+        with self.lock:
+            candidates = [dict(n) for n in self.nodes
+                          if n.get('id') not in (failed_node_id, previous_node.get('id'))
+                          and n.get('config')
+                          and (not self.residential_only or n.get('ip_type') == 'residential')]
+        candidates.sort(key=lambda n: n.get('ping') if isinstance(n.get('ping'), (int, float)) else 10**9)
+        for candidate in candidates[:self._fallback_limit]:
+            if self._stop.is_set():
+                break
+            try:
+                self._connect(str(candidate['id']), node=candidate)
+                return True, f"；原出口恢复失败，已切换到备用出口 {candidate.get('hostname') or candidate['id']}"
+            except Exception as exc:
+                last_error = exc
+                self._event(f"备用出口 {candidate.get('hostname') or candidate['id']} 连接失败：{exc}")
+        return False, f'；恢复原出口也失败：{last_error}'
 
     def _connect(self, node_id: str, node: dict[str, Any] | None = None) -> dict[str, Any]:
         node = node if node is not None else self.classify_one(node_id)
@@ -336,6 +401,8 @@ class ExitWeaveManager:
         if not protocol_error:
             self._protocol_generation = generation
         self._protocol_retry_at = time.monotonic() + 5
+        self._egress_failures = 0
+        self._egress_probe_at = time.monotonic() + self._egress_probe_interval
         if protocol_error:
             self._event(f'OpenVPN 已连接，但协议服务未就绪：{protocol_error}')
         with self.lock:

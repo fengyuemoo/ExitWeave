@@ -47,6 +47,26 @@ def _check_egress(interface: str) -> None:
         raise TunnelError("OpenVPN 握手完成，但隧道出站探测失败：" + " | ".join(errors))
 
 
+def _prepare_config(config_text: str) -> str:
+    """Strip directives that make VPNGate tunnels drop shortly after connect.
+
+    Some server configs carry ``inactive``/``ping`` settings that trigger an
+    inactivity restart seconds after "Initialization Sequence Completed".
+    """
+    kept = []
+    for line in config_text.splitlines():
+        stripped = line.strip().lower()
+        if stripped.startswith(('inactive', 'keepalive', 'ping ', 'ping-restart', 'ping-exit')):
+            continue
+        kept.append(line)
+    kept.append('')
+    kept.append('# ExitWeave: keep the tunnel alive, ignore pushed inactivity exits')
+    kept.append('keepalive 10 60')
+    kept.append('pull-filter ignore "inactive"')
+    kept.append('verb 3')
+    return '\n'.join(kept) + '\n'
+
+
 class TunnelManager:
     def __init__(self) -> None:
         self._lock = threading.RLock()
@@ -98,11 +118,9 @@ class TunnelManager:
         try:
             os.fchmod(fd, 0o600)
             with os.fdopen(fd, "w", encoding="utf-8") as stream:
-                stream.write(node["config"])
-                stream.write("\n\n# ExitWeave MVP - one active tunnel\n")
                 # VPNGate 的 redirect-gateway push 用于把主机出口切入本隧道。
                 # 单隧道 MVP 不设置 route-nopull，否则 SOCKS 流量会直出本机网络。
-                stream.write("verb 3\n")
+                stream.write(_prepare_config(str(node["config"])))
             command = [config.OPENVPN_BIN, "--config", str(self._config_path), "--auth-nocache"]
             with self._lock:
                 self._node = node
@@ -151,6 +169,7 @@ class TunnelManager:
                 elif any(marker in line for marker in (
                     'process restarting', 'Restart pause,',
                     'Closing TUN/TAP interface', 'TUN/TAP device ',
+                    'Inactivity timeout', 'SIGUSR1', 'restarting',
                 )):
                     self._connected_at = None
 
@@ -170,6 +189,13 @@ class TunnelManager:
                 process.wait(timeout=3)
         if path:
             path.unlink(missing_ok=True)
+
+    def egress_ok(self) -> bool:
+        try:
+            _check_egress(config.PROXY_INTERFACE)
+            return True
+        except Exception:
+            return False
 
     def active_node(self) -> dict[str, Any] | None:
         with self._lock:

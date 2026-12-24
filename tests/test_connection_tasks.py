@@ -30,6 +30,7 @@ class ConnectionTaskTests(unittest.TestCase):
         self.manager.tunnel.supported = lambda: (True, '')
         self.manager.tunnel.connect = Mock()
         self.manager.protocols.start = Mock(return_value='')
+        self.manager._restore_delay = 0
 
     def wait_task(self):
         self.manager._connection_worker.join(3)
@@ -92,6 +93,25 @@ class ConnectionTaskTests(unittest.TestCase):
         manager.tunnel.connect.side_effect = None
         manager.connect('new')
         self.assertEqual(manager.exit['vless_uuid'], original)
+
+    def test_restore_retries_then_falls_back_to_other_node(self):
+        manager = self.manager
+        manager.nodes.append(dict(id='fallback', hostname='fallback', ip='192.0.2.2', config='test', ping=5))
+        manager.connect('old')
+        manager.tunnel.active_node = lambda: dict(manager.nodes[0])
+        calls = []
+        def connect(node):
+            calls.append(node['id'])
+            if node['id'] in ('new', 'old'):
+                raise RuntimeError('AUTH_FAILED')
+        manager.tunnel.connect.side_effect = connect
+        task = manager.queue_connection('new', 'request-one')
+        manager.start_connection(task['id'])
+        result = self.wait_task()
+        self.assertTrue(result['restored'])
+        self.assertEqual(manager.exit['node_id'], 'fallback')
+        self.assertEqual(calls.count('old'), 3)
+        self.assertIn('备用出口', result['message'])
 
     def test_unknown_node_does_not_queue_or_disconnect(self):
         with self.assertRaises(ValueError):
