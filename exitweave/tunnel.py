@@ -9,6 +9,7 @@ from __future__ import annotations
 import os
 import platform
 import shutil
+import re
 import socket
 import subprocess
 import tempfile
@@ -45,8 +46,22 @@ def _check_egress(interface: str) -> None:
 
     with ThreadPoolExecutor(max_workers=len(targets)) as pool:
         errors = list(pool.map(probe, targets))
-    if sum(1 for e in errors if not e) < 2:
-        raise TunnelError("OpenVPN 握手完成，但隧道出站探测失败：" + " | ".join(e for e in errors if e))
+    tcp_ok = sum(1 for e in errors if not e)
+    # Real HTTPS through the tunnel, as a browser would see it. ping0.cc
+    # returns the exit IP as plain text.
+    ping0_ok = False
+    try:
+        result = subprocess.run(
+            ["curl", "-fsS", "--max-time", "10", "--interface", interface,
+             "https://ping0.cc/ip/"],
+            capture_output=True, text=True, timeout=12)
+        ping0_ok = result.returncode == 0 and bool(
+            re.search(r"\b(?:\d{1,3}\.){3}\d{1,3}\b", result.stdout))
+    except (OSError, subprocess.TimeoutExpired):
+        ping0_ok = False
+    if not ping0_ok and tcp_ok < 3:
+        raise TunnelError("OpenVPN 握手完成，但隧道出站探测失败：ping0.cc 不通 | "
+                          + " | ".join(e for e in errors if e))
 
 
 def _prepare_config(config_text: str) -> str:
