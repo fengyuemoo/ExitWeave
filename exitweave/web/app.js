@@ -6,7 +6,19 @@ const state = {
   dialogOpener: null,
   pendingAction: null,
   credentialData: null,
+  connectionRequest: readConnectionRequest(),
 };
+
+function readConnectionRequest() {
+  try {
+    const pending = JSON.parse(sessionStorage.getItem('exitweave-connection-request') || 'null');
+    return pending && typeof pending.request_id === 'string' && typeof pending.node_id === 'string'
+      ? pending : null;
+  } catch {
+    sessionStorage.removeItem('exitweave-connection-request');
+    return null;
+  }
+}
 
 const $ = (id) => document.getElementById(id);
 const labels = {
@@ -99,7 +111,8 @@ function syncActionButtons() {
   refreshButton.textContent = pending?.type === 'refresh' ? '正在刷新…' : '刷新节点';
 
   const disconnectButton = $('disconnect-button');
-  disconnectButton.disabled = !activeExit || pending?.type === 'disconnect';
+  disconnectButton.disabled = !activeExit || !!state.connectionRequest
+    || !!state.data?.connection_task?.running || pending?.type === 'disconnect';
   disconnectButton.textContent = pending?.type === 'disconnect' ? '正在断开…' : '断开出口';
 }
 
@@ -150,7 +163,8 @@ function renderRows() {
     + (node.ping > 0 ? Math.round(node.ping) + ' ms' : '—') + '</td><td>'
     + ((node.speed || 0) >= 1e6 ? Math.round(node.speed / 1e6) + ' Mbps' : '—')
     + '</td><td><button class="button primary small connect" data-id="'
-    + esc(node.id) + '" ' + ((!state.data?.platform_supported || state.pendingAction?.type === 'connect') ? 'disabled' : '')
+    + esc(node.id) + '" ' + ((!state.data?.platform_supported || state.pendingAction?.type === 'connect'
+      || state.connectionRequest || state.data?.connection_task?.running) ? 'disabled' : '')
     + '>' + (state.pendingAction?.type === 'connect' && state.pendingAction.nodeId === node.id
       ? '正在连接…' : '连接') + '</button></td></tr>'
   )).join('') : '<tr><td colspan="6" class="loading">没有符合条件的节点</td></tr>';
@@ -360,9 +374,10 @@ function render(data) {
   $('protocol-links').classList.toggle('hidden', !state.shown || !state.credentialData?.protocol_available);
   if (state.shown && state.credentialData?.protocol_available) renderProtocolLinks(state.credentialData);
   const tunnelState = data.tunnel_status || (activeExit ? 'up' : 'down');
-  $('connection-pill').textContent = tunnelState === 'connecting' ? '出口重连中'
+  const switching = data.connection_task?.running || !!state.connectionRequest;
+  $('connection-pill').textContent = switching ? '出口切换中' : tunnelState === 'connecting' ? '出口重连中'
     : activeExit && tunnelState === 'up' ? '出口已连接' : '尚未连接';
-  $('connection-pill').className = 'pill ' + (tunnelState === 'connecting' ? 'working'
+  $('connection-pill').className = 'pill ' + (switching || tunnelState === 'connecting' ? 'working'
     : activeExit && tunnelState === 'up' ? 'good' : 'muted');
   if (activeExit) {
     $('current-node').textContent = activeExit.hostname || '活动出口';
@@ -398,8 +413,14 @@ function render(data) {
 async function refresh() {
   if (!state.token) return;
   try {
-    render(await req('/api/status'));
+    const data = await req('/api/status');
+    await reconcileConnectionTask(data.connection_task);
+    render(data);
   } catch (error) {
+    if (state.connectionRequest || state.data?.connection_task?.running) {
+      note('出口切换期间网络暂时中断，正在等待后台任务结果。');
+      return;
+    }
     if (state.data?.update?.task_status?.running) {
       $('update-message').textContent = '服务正在重启，面板会自动继续检查。';
       return;
@@ -408,19 +429,74 @@ async function refresh() {
   }
 }
 
+async function reconcileConnectionTask(task) {
+  const pending = state.connectionRequest;
+  if (task?.running) {
+    if (!state.pendingAction) beginAction('connect', task.node_id);
+    note(task.message || '正在切换出口');
+    return;
+  }
+  if (!pending) {
+    if (state.pendingAction?.type === 'connect') finishAction(state.pendingAction);
+    return;
+  }
+  if (task?.id === pending.request_id) {
+    state.connectionRequest = null;
+    sessionStorage.removeItem('exitweave-connection-request');
+    if (state.pendingAction?.type === 'connect') finishAction(state.pendingAction);
+    note(task.message || '连接任务已完成', task.state !== 'succeeded');
+    return;
+  }
+  // A successful status read proves that the panel is reachable again. Retry
+  // only with the same ID so a lost response cannot start a second switch.
+  if (pending.submitting) return;
+  pending.submitting = true;
+  try {
+    const result = await post('/api/connect', { node_id: pending.node_id, request_id: pending.request_id });
+    if (result.connection_task && !result.connection_task.running && state.connectionRequest === pending) {
+      await reconcileConnectionTask(result.connection_task);
+    }
+  } catch (error) {
+    if (error.status >= 400 && error.status < 500) {
+      state.connectionRequest = null;
+      sessionStorage.removeItem('exitweave-connection-request');
+      if (state.pendingAction?.type === 'connect') finishAction(state.pendingAction);
+      note(error.message, true);
+    }
+  } finally {
+    pending.submitting = false;
+  }
+}
+
 async function connect(id) {
+  if (state.connectionRequest || state.data?.connection_task?.running) return;
   const action = beginAction('connect', id);
   if (!action) return;
+  const pending = { node_id: id, request_id: Date.now().toString(36) + '-'
+    + Math.random().toString(36).slice(2) };
+  state.connectionRequest = pending;
+  sessionStorage.setItem('exitweave-connection-request', JSON.stringify(pending));
+  pending.submitting = true;
+  state.shown = false;
+  state.credentialData = null;
   try {
-    await post('/api/connect', { node_id: id });
-    state.shown = false;
-    state.credentialData = null;
-    await refresh();
-    note('出口连接成功。凭据默认隐藏，可按需显示。');
+    const result = await post('/api/connect', { node_id: id, request_id: pending.request_id });
+    if (result.connection_task && !result.connection_task.running) {
+      await reconcileConnectionTask(result.connection_task);
+    } else {
+      note(result.connection_task?.message || '连接任务已接收，正在等待切换结果。');
+    }
   } catch (error) {
-    note(error.message, true);
+    if (error.status >= 400 && error.status < 500) {
+      state.connectionRequest = null;
+      sessionStorage.removeItem('exitweave-connection-request');
+      note(error.message, true);
+    } else {
+      note('连接请求的响应中断，面板会继续查询后台任务结果。');
+    }
   } finally {
-    finishAction(action);
+    pending.submitting = false;
+    if (!state.connectionRequest) finishAction(action);
   }
 }
 

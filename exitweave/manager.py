@@ -42,6 +42,9 @@ class ExitWeaveManager:
         # Retain the public protocol identity across failed node selections.
         # Explicit disconnect and process restart still invalidate it.
         self._retained_protocol_credentials: dict[str, str] | None = None
+        self._connection_task: dict[str, Any] = {'state': 'idle', 'running': False}
+        self._connection_requests: dict[str, dict[str, Any]] = {}
+        self._connection_worker: threading.Thread | None = None
         self._clear_access_file()
 
     @property
@@ -205,8 +208,81 @@ class ExitWeaveManager:
         with self._connection_lock:
             return self._connect(node_id)
 
-    def _connect(self, node_id: str) -> dict[str, Any]:
-        node = self.classify_one(node_id)
+    def queue_connection(self, node_id: str, request_id: str) -> dict[str, Any]:
+        if not isinstance(request_id, str) or not 1 <= len(request_id) <= 128:
+            raise ValueError('连接请求编号必须为 1 到 128 个字符')
+        with self.lock:
+            previous = self._connection_requests.get(request_id)
+            if previous:
+                if previous['node_id'] != node_id:
+                    raise ValueError('连接请求编号已用于其他节点')
+                return dict(previous)
+            if self._stop.is_set():
+                raise ValueError('服务正在停止')
+            if self._connection_task['running']:
+                raise ValueError('正在切换出口，请等待当前任务完成')
+            self._find_node(node_id)
+            task = {'id': request_id, 'node_id': node_id, 'state': 'queued',
+                    'running': True, 'restored': False, 'message': '连接任务已接收'}
+            self._connection_task = task
+            self._connection_requests[request_id] = task
+            while len(self._connection_requests) > 64:
+                del self._connection_requests[next(iter(self._connection_requests))]
+            self._event(f'连接任务 {request_id} 已接收，目标 {node_id}')
+            return dict(task)
+
+    def start_connection(self, request_id: str) -> None:
+        # Called after the HTTP response is flushed, including a lost response.
+        # The worker is independent of the browser connection's lifetime.
+        with self.lock:
+            task = self._connection_task
+            if task.get('id') != request_id or task['state'] != 'queued':
+                return
+            task.update(state='connecting', message='正在连接新出口，网络可能暂时中断')
+            self._connection_worker = threading.Thread(
+                target=self._run_connection, args=(task,), daemon=True)
+            self._connection_worker.start()
+
+    def _run_connection(self, task: dict[str, Any]) -> None:
+        with self._connection_lock:
+            with self.lock:
+                if self._stop.is_set() or not task['running']:
+                    task.update(state='cancelled', running=False, message='连接任务已取消')
+                    return
+                previous_node = self.tunnel.active_node() if self.exit else None
+            try:
+                self._connect(task['node_id'])
+            except Exception as exc:
+                message = f'连接新出口失败：{exc}'
+                restored = False
+                with self.lock:
+                    previous_still_active = bool(previous_node and self.exit and
+                                                 self.exit.get('node_id') == previous_node['id'])
+                if previous_node and not previous_still_active and not self._stop.is_set():
+                    with self.lock:
+                        task.update(state='restoring', message=message + '，正在恢复原出口')
+                    self._event(task['message'])
+                    try:
+                        self._connect(str(previous_node['id']), node=previous_node)
+                        restored = True
+                        message += '；已重新连接原出口'
+                        if self.exit and self.exit.get('protocol_error'):
+                            message += '，但协议服务尚未就绪：' + self.exit['protocol_error']
+                    except Exception as restore_error:
+                        message += f'；恢复原出口也失败：{restore_error}'
+                with self.lock:
+                    task.update(state='failed', running=False, restored=restored, message=message)
+                self._event(message)
+            else:
+                message = '出口连接完成，原协议凭据和订阅令牌保持不变'
+                if self.exit and self.exit.get('protocol_error'):
+                    message = '隧道已连接，但协议服务尚未就绪：' + self.exit['protocol_error']
+                with self.lock:
+                    task.update(state='succeeded', running=False, message=message)
+                self._event(message)
+
+    def _connect(self, node_id: str, node: dict[str, Any] | None = None) -> dict[str, Any]:
+        node = node if node is not None else self.classify_one(node_id)
         if self.residential_only and node.get("ip_type") != "residential":
             raise ValueError("已开启仅家宽筛选，该节点类型不符合条件")
         # Keep the public protocol credentials while switching the VPN
@@ -272,6 +348,10 @@ class ExitWeaveManager:
 
     def disconnect(self) -> None:
         with self._connection_lock:
+            with self.lock:
+                if self._connection_task['running']:
+                    self._connection_task.update(state='cancelled', running=False,
+                                                 message='连接任务已取消')
             self._disconnect()
 
     def _disconnect(self, preserve_credentials: bool = False) -> None:
@@ -359,14 +439,15 @@ class ExitWeaveManager:
             return self.protocols.subscription(self.protocols.links(str(protocol['domain']), socks))
 
     def set_residential_only(self, enabled: bool) -> None:
-        with self.lock:
-            self.residential_only = bool(enabled)
-            active = dict(self.exit) if self.exit else None
-        if enabled and active:
-            node = self._find_node(str(active["node_id"]))
-            if node.get("ip_type") != "residential":
-                self.disconnect()
-                self._event("仅家宽已开启，已断开不符合条件的出口")
+        with self._connection_lock:
+            with self.lock:
+                self.residential_only = bool(enabled)
+                active = dict(self.exit) if self.exit else None
+            if enabled and active:
+                node = self._find_node(str(active["node_id"]))
+                if node.get("ip_type") != "residential":
+                    self.disconnect()
+                    self._event("仅家宽已开启，已断开不符合条件的出口")
 
     def snapshot(self) -> dict[str, Any]:
         with self.lock:
@@ -390,6 +471,7 @@ class ExitWeaveManager:
                 'proxy_settings': self.proxy_settings.snapshot(),
                 'protocol_settings': self._safe_protocol_settings(),
                 'protocol_status': self.protocols.status(),
+                'connection_task': dict(self._connection_task),
             }
 
     def _safe_protocol_settings(self) -> dict[str, str]:

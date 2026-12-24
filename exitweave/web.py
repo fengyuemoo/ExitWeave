@@ -154,6 +154,7 @@ def make_handler(manager: ExitWeaveManager, token: str) -> type[BaseHTTPRequestH
             if not self._authorized():
                 return
             path = urlsplit(self.path).path
+            connection_task_id = None
             try:
                 body = self._body()
                 if path == "/api/refresh":
@@ -176,7 +177,10 @@ def make_handler(manager: ExitWeaveManager, token: str) -> type[BaseHTTPRequestH
                 elif path == '/api/protocol/certificate':
                     result = {'ok': True, **manager.request_certificate()}
                 elif path == "/api/connect":
-                    result = {"ok": True, "exit": manager.connect(str(body.get("node_id", "")))}
+                    task = manager.queue_connection(str(body.get('node_id', '')),
+                                                    body.get('request_id', secrets.token_hex(16)))
+                    connection_task_id = task['id']
+                    result = {'ok': True, 'connection_task': task}
                 elif path == "/api/disconnect":
                     manager.disconnect()
                     result = {"ok": True}
@@ -190,11 +194,17 @@ def make_handler(manager: ExitWeaveManager, token: str) -> type[BaseHTTPRequestH
                 else:
                     self._json(404, {"error": "API 路径不存在"})
                     return
-                self._json(200, result)
+                self._json(202 if connection_task_id else 200, result)
+                self.wfile.flush()
+            except (BrokenPipeError, ConnectionResetError):
+                pass
             except (ValueError, OSError, RuntimeError) as exc:
                 self._json(400, {"error": str(exc)})
             except Exception as exc:
                 self._json(500, {"error": f"服务内部错误：{exc}"})
+            finally:
+                if connection_task_id:
+                    manager.start_connection(connection_task_id)
 
     return Handler
 
