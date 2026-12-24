@@ -32,7 +32,8 @@ logger = logging.getLogger(__name__)
 
 IP_CACHE_FILE = config.DATA_DIR / "ip_cache.json"
 IP_CACHE_TTL = 7 * 24 * 60 * 60
-CLASSIFICATION_VERSION = 1
+CLASSIFICATION_VERSION = 2
+NODE_POOL_TTL = 24 * 60 * 60
 _cache_lock = threading.RLock()
 _provider_lock = threading.Lock()
 _provider_cooldowns: dict[str, float] = {}
@@ -123,6 +124,10 @@ def row_to_node(row: dict[str, str], config_text: str) -> dict[str, Any]:
         "country_short": str(row.get("CountryShort", "")).strip().upper(),
         "config": config_text, "ip_type": "unknown", "ip_type_reason": "not_checked",
         "ip_type_confidence": "low", "ip_type_sources": [],
+        "is_proxy": False, "is_vpn": False, "is_tor": False,
+        "is_datacenter": False, "is_mobile": False, "is_hosting": False,
+        "risk_score": None, "company_type": "", "abuse_type": "",
+        "risk_level": "unknown", "risk_reasons": [],
     }
 
 
@@ -177,8 +182,24 @@ def _urlopen(request: urllib.request.Request, timeout: float,
     return opener.open(request, timeout=timeout)
 
 
+def _nodes_from_text(text: str) -> list[dict[str, Any]]:
+    nodes = []
+    for row in parse_vpngate_rows(text):
+        encoded = str(row.get("OpenVPN_ConfigData_Base64", "")).strip()
+        decoded = decode_config(encoded)
+        node = row_to_node(row, decoded)
+        if node["ip"] and decoded:
+            nodes.append(node)
+    return nodes
+
+
 def fetch_candidates() -> list[dict[str, Any]]:
-    """尝试本地 CSV、配置的 HTTPS 镜像和 VPNGate API。"""
+    """合并本地 CSV、HTTPS 镜像与 VPNGate API 的全部节点并按 id 去重。
+
+    单个来源只返回约 100 个节点且国家分布偏斜；合并多源能扩大覆盖。
+    任一来源失败只跳过该来源，不影响其他来源的结果；后出现的来源
+    （镜像、API 通常更新）覆盖同 id 节点的字段。
+    """
     sources: list[tuple[str, bool]] = []
     if config.VPNGATE_DATA_DIR.exists():
         sources.extend((str(p), True) for p in sorted(config.VPNGATE_DATA_DIR.glob("*.csv")))
@@ -187,6 +208,7 @@ def fetch_candidates() -> list[dict[str, Any]]:
     if config.VPNGATE_API_HTTPS_URL:
         sources.append((config.VPNGATE_API_HTTPS_URL, False))
     source_address = management_source()
+    merged: dict[str, dict[str, Any]] = {}
     for source, local in sources:
         try:
             if local:
@@ -195,23 +217,56 @@ def fetch_candidates() -> list[dict[str, Any]]:
                 request = urllib.request.Request(source, headers={"User-Agent": "ExitWeave/0.1"})
                 with _urlopen(request, timeout=20, source_address=source_address) as response:
                     text = response.read(32 * 1024 * 1024).decode("utf-8-sig", errors="replace")
-            rows = parse_vpngate_rows(text)
-            nodes = []
-            for row in rows:
-                encoded = str(row.get("OpenVPN_ConfigData_Base64", "")).strip()
-                decoded = decode_config(encoded)
-                node = row_to_node(row, decoded)
-                if node["ip"] and decoded:
-                    nodes.append(node)
-            if nodes:
-                return nodes
+            found = _nodes_from_text(text)
         except (OSError, urllib.error.URLError, TimeoutError, ValueError) as exc:
             logger.warning("节点源不可用 source=%s error=%s: %s", source, type(exc).__name__, exc)
             continue
-        if not nodes:
+        if not found:
             logger.warning("节点源返回 0 个有效节点 source=%s", source)
-    return []
+            continue
+        for node in found:
+            merged[node["id"]] = node
+    return list(merged.values())
 
+
+_CLASSIFICATION_FIELDS = (
+    "owner", "asn", "location", "geo_country_short", "ip_type", "ip_type_reason",
+    "ip_type_confidence", "is_proxy", "is_vpn", "is_tor", "is_datacenter",
+    "is_mobile", "is_hosting", "risk_score", "company_type", "abuse_type",
+    "risk_level", "risk_reasons", "ip_type_sources",
+)
+
+
+def merge_node_pool(existing: list[dict[str, Any]], found: list[dict[str, Any]],
+                    now: float | None = None, ttl: float = NODE_POOL_TTL) -> list[dict[str, Any]]:
+    """把本次刷新并入节点池：保留 24 小时内见过的节点，过期丢弃。
+
+    VPNGate 每次只返回约 100 个节点且轮换，累积多轮结果才能覆盖
+    美国、英国、法国等低占比国家。刷新到的节点更新字段但保留已有
+    分类结果，避免每次刷新都回到 unknown。
+    """
+    now = time.time() if now is None else now
+    pool: dict[str, dict[str, Any]] = {}
+    for node in existing:
+        last_seen = node.get("last_seen")
+        if not isinstance(last_seen, (int, float)):
+            last_seen = now
+        if now - last_seen <= ttl:
+            node.setdefault("first_seen", last_seen)
+            node["last_seen"] = last_seen
+            pool[node["id"]] = node
+    for node in found:
+        previous = pool.get(node["id"])
+        if previous is not None:
+            for key in _CLASSIFICATION_FIELDS:
+                if key in previous:
+                    node[key] = previous[key]
+            node["first_seen"] = previous.get("first_seen", now)
+        else:
+            node.setdefault("first_seen", now)
+        node["last_seen"] = now
+        pool[node["id"]] = node
+    return list(pool.values())
 
 def public_ip(value: Any) -> str:
     if not isinstance(value, str) or "%" in value:
@@ -304,6 +359,7 @@ def parse_ip_report(ip: str, data: Any, source: str) -> dict[str, Any]:
     reported = public_ip(data.get("ip"))
     if reported != ip:
         return {}
+    company_type = abuse_type = ""
     if source == "ipquery.io":
         network = data.get("isp") if isinstance(data.get("isp"), dict) else {}
         owner, asn = network.get("org") or network.get("isp"), network.get("asn")
@@ -312,15 +368,23 @@ def parse_ip_report(ip: str, data: Any, source: str) -> dict[str, Any]:
     else:
         company, network = data.get("company"), data.get("asn")
         owner = company.get("name") if isinstance(company, dict) else company
+        if isinstance(company, dict):
+            company_type = str(company.get("type") or "")
+        abuser = data.get("abuser")
+        if isinstance(abuser, dict):
+            abuse_type = str(abuser.get("type") or "")
         asn = network.get("asn") if isinstance(network, dict) else network
         if not owner and isinstance(network, dict):
             owner = network.get("org") or network.get("descr")
         risk, location = data, data.get("location") or data
     risk = risk if isinstance(risk, dict) else {}
     location = location if isinstance(location, dict) else {}
-    if risk.get("is_mobile") is True:
+    is_datacenter = risk.get("is_datacenter") is True or company_type.lower() in {
+        "hosting", "datacenter", "data_center", "colo", "colocation"}
+    is_mobile = risk.get("is_mobile") is True
+    if is_mobile and not is_datacenter:
         kind, reason = "mobile", "secondary_mobile"
-    elif risk.get("is_datacenter") is True:
+    elif is_datacenter:
         kind, reason = "hosting", "secondary_datacenter"
     else:
         kind, reason = "unknown", "network_type_unconfirmed"
@@ -329,28 +393,101 @@ def parse_ip_report(ip: str, data: Any, source: str) -> dict[str, Any]:
     ) if isinstance(x, str) and x))
     owner = owner.strip() if isinstance(owner, str) else ""
     asn = str(asn) if isinstance(asn, (str, int)) and not isinstance(asn, bool) else ""
-    proxy = any(risk.get(k) is True for k in ("is_proxy", "is_vpn", "is_tor"))
-    if not (owner or asn or place or kind != "unknown"):
+    score = risk.get("risk_score", risk.get("score"))
+    risk_score = float(score) if isinstance(score, (int, float)) and not isinstance(score, bool) else None
+    if not (owner or asn or place or kind != "unknown" or risk_score is not None):
         return {}
     return {
         "owner": owner, "asn": asn, "location": place,
         "geo_country_short": str(location.get("country_code") or "").upper(),
         "ip_type": kind, "ip_type_reason": reason,
         "ip_type_confidence": classification_confidence(reason),
-        "is_proxy": proxy, "is_mobile": kind == "mobile", "is_hosting": kind == "hosting",
+        "is_proxy": risk.get("is_proxy") is True,
+        "is_vpn": risk.get("is_vpn") is True,
+        "is_tor": risk.get("is_tor") is True,
+        "is_datacenter": is_datacenter, "is_mobile": is_mobile,
+        "is_hosting": kind == "hosting",
+        "risk_score": risk_score, "company_type": company_type,
+        "abuse_type": abuse_type,
         "ip_type_sources": [source],
     }
 
 
+def merge_ip_reports(reports: list[dict[str, Any]]) -> dict[str, Any]:
+    """交叉核对两个来源：任一来源的机房/移动标记都压过住宅推断。"""
+    reports = [r for r in reports if r]
+    if not reports:
+        return {}
+    merged: dict[str, Any] = {}
+    for key in ("owner", "asn", "location", "geo_country_short", "company_type", "abuse_type"):
+        merged[key] = next((r[key] for r in reports if r.get(key)), "")
+    for key in ("is_proxy", "is_vpn", "is_tor", "is_datacenter", "is_mobile"):
+        merged[key] = any(r.get(key) is True for r in reports)
+    scores = [r["risk_score"] for r in reports if isinstance(r.get("risk_score"), (int, float))]
+    merged["risk_score"] = max(scores) if scores else None
+    if merged["is_datacenter"]:
+        merged.update(ip_type="hosting", ip_type_reason="secondary_datacenter")
+    elif merged["is_mobile"]:
+        merged.update(ip_type="mobile", ip_type_reason="secondary_mobile")
+    else:
+        merged.update(ip_type="unknown", ip_type_reason="network_type_unconfirmed")
+    merged["is_hosting"] = merged["ip_type"] == "hosting"
+    merged["ip_type_confidence"] = classification_confidence(merged["ip_type_reason"])
+    merged["ip_type_sources"] = [src for r in reports for src in r.get("ip_type_sources", [])]
+    return merged
+
+
 def query_public_ip(ip: str) -> dict[str, Any]:
+    reports = []
     for source, url in (
         ("ipquery.io", f"https://api.ipquery.io/{ip}?format=json"),
         ("ipapi.is", f"https://api.ipapi.is/?q={ip}"),
     ):
-        report = parse_ip_report(ip, provider_json(urllib.request.Request(url)), source)
-        if report:
-            return report
-    return {}
+        reports.append(parse_ip_report(ip, provider_json(urllib.request.Request(url)), source))
+    return merge_ip_reports(reports)
+
+
+def compute_risk(node: dict[str, Any]) -> tuple[str, list[str]]:
+    """综合 IP 信誉信号与 VPNGate 使用人数给出风险等级。
+
+    家宽标签不等于安全：被大量人共用、被标记为代理/Tor 或风险分
+    高的住宅节点同样不适合使用。
+    """
+    points = 0
+    reasons: list[str] = []
+    if node.get("is_tor"):
+        points += 50; reasons.append("tor_exit")
+    if node.get("is_proxy"):
+        points += 30; reasons.append("proxy_flag")
+    if node.get("is_vpn"):
+        points += 15; reasons.append("vpn_flag")
+    if node.get("is_datacenter") or node.get("ip_type") == "hosting":
+        points += 40; reasons.append("datacenter")
+    score = node.get("risk_score")
+    if isinstance(score, (int, float)):
+        if score >= 75:
+            points += 50; reasons.append("risk_score_high")
+        elif score >= 40:
+            points += 25; reasons.append("risk_score_medium")
+    if str(node.get("company_type") or "").lower() in {"hosting", "datacenter"}:
+        points += 20; reasons.append("hosting_company")
+    sessions = safe_int(node.get("num_vpn_sessions"))
+    if sessions >= 30:
+        points += 35; reasons.append("many_sessions")
+    elif sessions >= 10:
+        points += 15; reasons.append("busy_sessions")
+    users = safe_int(node.get("total_users"))
+    if users >= 10000:
+        points += 15; reasons.append("many_total_users")
+    elif users >= 1000:
+        points += 5; reasons.append("popular_node")
+    if points >= 50:
+        return "high", reasons
+    if points >= 20:
+        return "medium", reasons
+    if node.get("ip_type") in (None, "unknown") and not reasons and score is None:
+        return "unknown", reasons
+    return "low", reasons
 
 
 def asn_category(value: Any) -> str:
@@ -373,7 +510,9 @@ def asn_category(value: Any) -> str:
 
 def apply_ip_cache_entry(node: dict[str, Any], entry: dict[str, Any]) -> None:
     for key in ("owner", "asn", "location", "geo_country_short", "ip_type", "ip_type_reason",
-                "ip_type_confidence", "is_proxy", "is_mobile", "is_hosting", "ip_type_sources"):
+                "ip_type_confidence", "is_proxy", "is_vpn", "is_tor", "is_datacenter",
+                "is_mobile", "is_hosting", "risk_score", "company_type", "abuse_type",
+                "ip_type_sources"):
         if key in entry:
             node[key] = entry[key]
 
@@ -412,19 +551,29 @@ def enrich_ip_info(nodes: list[dict[str, Any]]) -> None:
                 for node in by_ip[ip]:
                     apply_ip_cache_entry(node, entry)
         save_ip_cache(cache)
-    # ASN 结果只作为中等置信度的网络类别线索
+    # 住宅判定收紧：需要 ISP 类别证据，且无机房/移动/代理/Tor 标记。
+    # is_vpn 不排除——VPNGate 节点本身就是 VPN 服务器，该标记只计风险。
     for node in nodes:
-        if node.get("ip_type") == "unknown" and node.get("asn"):
-            category = asn_category(node["asn"])
+        if node.get("ip_type") == "unknown":
+            category = asn_category(node["asn"]) if node.get("asn") else ""
+            company_isp = str(node.get("company_type") or "").lower() == "isp"
+            flagged = any(node.get(k) for k in ("is_datacenter", "is_mobile", "is_proxy", "is_tor"))
             if category == "hosting":
                 node.update(ip_type="hosting", ip_type_reason="asn_hosting", ip_type_confidence="medium", is_hosting=True)
                 node.setdefault("ip_type_sources", []).append("ipverse/as-ip-blocks")
-            elif category == "isp":
+            elif (category == "isp" or company_isp) and not flagged:
                 node.update(ip_type="residential", ip_type_reason="asn_isp", ip_type_confidence="medium")
-                node.setdefault("ip_type_sources", []).append("ipverse/as-ip-blocks")
+                if category == "isp":
+                    node.setdefault("ip_type_sources", []).append("ipverse/as-ip-blocks")
+            elif (category == "isp" or company_isp) and flagged:
+                node["ip_type_reason"] = "isp_but_flagged"
+        node["risk_level"], node["risk_reasons"] = compute_risk(node)
 
 
 def filter_candidates(nodes: list[dict[str, Any]], residential_only: bool | None = None) -> list[dict[str, Any]]:
     """住宅筛选只影响候选连接集合，节点原始类型仍保留给面板展示。"""
     enabled = config.RESIDENTIAL_ONLY if residential_only is None else residential_only
-    return [node for node in nodes if node.get("ip_type") == "residential"] if enabled else list(nodes)
+    if not enabled:
+        return list(nodes)
+    return [node for node in nodes
+            if node.get("ip_type") == "residential" and node.get("risk_level") != "high"]

@@ -101,3 +101,106 @@ class NodeParsingTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class NodePoolAndRiskTests(unittest.TestCase):
+    def _node(self, node_id, **extra):
+        base = {"id": node_id, "hostname": node_id, "ip": "8.8.8.8",
+                "ip_type": "unknown", "config": "remote 8.8.8.8 1194 udp"}
+        base.update(extra)
+        return base
+
+    def test_merge_pool_accumulates_and_expires(self):
+        now = 1_000_000.0
+        existing = [self._node("old-us", last_seen=now - 3600, ip_type="residential"),
+                    self._node("expired", last_seen=now - 25 * 3600)]
+        found = [self._node("old-us"), self._node("new-fr")]
+        pool = nodes.merge_node_pool(existing, found, now=now)
+        ids = {n["id"] for n in pool}
+        self.assertEqual(ids, {"old-us", "new-fr"})
+        refreshed = next(n for n in pool if n["id"] == "old-us")
+        self.assertEqual(refreshed["ip_type"], "residential")  # 分类保留
+        self.assertEqual(refreshed["last_seen"], now)
+
+    def test_fetch_merges_all_sources_and_survives_failure(self):
+        import tempfile
+        cfg = base64.b64encode(b"remote 8.8.8.8 1194 udp").decode()
+        header = "*vpn_servers\n#HostName,IP,CountryLong,CountryShort,OpenVPN_ConfigData_Base64\n"
+        local_csv = header + f"alpha,8.8.8.8,Japan,JP,{cfg}\n"
+        api_csv = (header + f"alpha,8.8.8.8,Japan,JP,{cfg}\n"
+                   f"beta,8.8.4.4,France,FR,{cfg}\n").encode()
+
+        class Response:
+            def __enter__(self): return self
+            def __exit__(self, *a): return False
+            def read(self, _limit): return api_csv
+
+        with tempfile.TemporaryDirectory() as tmp:
+            Path(tmp, "nodes.csv").write_text(local_csv)
+            with (
+                patch.object(nodes.config, "VPNGATE_DATA_DIR", Path(tmp)),
+                patch.object(nodes.config, "VPNGATE_MIRROR_HTTPS_URL", "https://mirror.invalid/x"),
+                patch.object(nodes.config, "VPNGATE_API_HTTPS_URL", "https://api.invalid/x"),
+                patch.object(nodes, "management_source", return_value=None),
+                patch.object(nodes, "_urlopen",
+                             side_effect=[OSError("mirror down"), Response()]),
+            ):
+                found = nodes.fetch_candidates()
+        self.assertEqual({n["hostname"] for n in found}, {"alpha", "beta"})
+
+    def test_cross_check_datacenter_wins_over_residential(self):
+        reports = [
+            {"ip_type": "unknown", "owner": "ISP", "asn": "123", "is_proxy": False,
+             "is_vpn": False, "is_tor": False, "is_datacenter": False, "is_mobile": False,
+             "risk_score": 10, "ip_type_sources": ["ipquery.io"]},
+            {"ip_type": "hosting", "owner": "Cloud", "asn": "123", "is_proxy": True,
+             "is_vpn": False, "is_tor": False, "is_datacenter": True, "is_mobile": False,
+             "risk_score": 80, "ip_type_sources": ["ipapi.is"]},
+        ]
+        merged = nodes.merge_ip_reports(reports)
+        self.assertEqual(merged["ip_type"], "hosting")
+        self.assertTrue(merged["is_proxy"])
+        self.assertEqual(merged["risk_score"], 80)
+        self.assertEqual(merged["ip_type_sources"], ["ipquery.io", "ipapi.is"])
+
+    def test_parse_report_captures_risk_signals(self):
+        data = {"ip": "8.8.8.8", "company": {"name": "Example ISP", "type": "isp"},
+                "asn": {"asn": 123}, "is_proxy": True, "is_vpn": True, "is_tor": False}
+        report = nodes.parse_ip_report("8.8.8.8", data, "ipapi.is")
+        self.assertTrue(report["is_proxy"])
+        self.assertTrue(report["is_vpn"])
+        self.assertEqual(report["company_type"], "isp")
+        data2 = {"ip": "8.8.8.8", "isp": {"org": "Example", "asn": "AS123"},
+                 "risk": {"is_datacenter": False, "is_proxy": False, "risk_score": 90}}
+        self.assertEqual(nodes.parse_ip_report("8.8.8.8", data2, "ipquery.io")["risk_score"], 90)
+
+    def test_compute_risk_sessions_and_flags(self):
+        level, reasons = nodes.compute_risk(
+            {"ip_type": "residential", "num_vpn_sessions": 40, "total_users": 20000})
+        self.assertEqual(level, "high")
+        self.assertIn("many_sessions", reasons)
+        level, _ = nodes.compute_risk({"ip_type": "residential", "num_vpn_sessions": 1})
+        self.assertEqual(level, "low")
+        level, _ = nodes.compute_risk({"ip_type": "unknown"})
+        self.assertEqual(level, "unknown")
+
+    def test_residential_filter_excludes_high_risk(self):
+        pool = [self._node("safe", ip_type="residential", risk_level="low"),
+                self._node("risky", ip_type="residential", risk_level="high"),
+                self._node("dc", ip_type="hosting", risk_level="low")]
+        visible = nodes.filter_candidates(pool, True)
+        self.assertEqual([n["id"] for n in visible], ["safe"])
+
+    def test_enrich_residential_requires_isp_and_no_proxy_flag(self):
+        clean = self._node("clean", asn="123")
+        flagged = self._node("flagged", asn="123", ip="8.8.4.4", is_proxy=True)
+        with (
+            patch.object(nodes, "load_ip_cache", return_value={}),
+            patch.object(nodes, "save_ip_cache"),
+            patch.object(nodes, "query_public_ip", return_value={}),
+            patch.object(nodes, "asn_category", return_value="isp"),
+        ):
+            nodes.enrich_ip_info([clean, flagged])
+        self.assertEqual(clean["ip_type"], "residential")
+        self.assertNotEqual(flagged["ip_type"], "residential")
+        self.assertIn(flagged["risk_level"], {"medium", "high"})

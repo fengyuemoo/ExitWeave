@@ -1,7 +1,7 @@
 import unittest
 from unittest.mock import patch
 
-from exitweave import config
+from exitweave import config, nodes
 from exitweave.manager import ExitWeaveManager
 
 
@@ -139,6 +139,27 @@ class ManagerTests(unittest.TestCase):
         manager.connect('node')
         self.addCleanup(manager.close)
         self.assertEqual(manager.socks.outbound_interface, config.PROXY_INTERFACE)
+
+    def test_refresh_accumulates_node_pool_across_rounds(self):
+        manager = ExitWeaveManager()
+        self.addCleanup(manager.close)
+        rounds = [
+            [{'id': 'jp1', 'hostname': 'jp1', 'ip': '8.8.8.8', 'country_short': 'JP', 'country': '日本'}],
+            [{'id': 'us1', 'hostname': 'us1', 'ip': '8.8.4.4', 'country_short': 'US', 'country': '美国'}],
+        ]
+        with patch.object(nodes, 'fetch_candidates', side_effect=rounds), \
+             patch.object(nodes, 'enrich_ip_info', return_value=None):
+            manager.refresh()
+            manager._classifier.join(2)
+            manager.refresh()
+            manager._classifier.join(2)
+        self.assertEqual({n['id'] for n in manager.nodes}, {'jp1', 'us1'})
+        manager.tunnel.status = lambda: {'status': 'down', 'log': []}
+        manager.tunnel.supported = lambda: (True, '')
+        snapshot = manager.snapshot()
+        self.assertEqual(snapshot['node_pool_size'], 2)
+        self.assertEqual(snapshot['country_counts']['US']['count'], 1)
+        self.assertIn('risk_level', snapshot['nodes'][0])
 
 
 if __name__ == "__main__":

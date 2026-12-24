@@ -197,15 +197,18 @@ class ExitWeaveManager:
             found = nodes.fetch_candidates()
             with self.lock:
                 if found:
-                    self.nodes = found
+                    # 累积多轮刷新结果（24 小时），扩大国家覆盖
+                    self.nodes = nodes.merge_node_pool(self.nodes, found)
+                    pool = self.nodes
                     self.last_refresh = time.time()
                     self.source = "VPNGate"
                     self.error = ""
-                    self._event(f"已加载 {len(found)} 个 VPNGate 节点，正在识别出口类型")
+                    self._event(f"本次加载 {len(found)} 个节点，节点池共 {len(pool)} 个，正在识别出口类型")
                 else:
                     self.error = "节点源暂不可用，保留现有列表"
-            if found:
-                self._classifier = threading.Thread(target=self._classify, args=(found,), daemon=True)
+                    pool = []
+            if pool:
+                self._classifier = threading.Thread(target=self._classify, args=(pool,), daemon=True)
                 self._classifier.start()
         except Exception as exc:
             with self.lock:
@@ -333,7 +336,7 @@ class ExitWeaveManager:
             candidates = [dict(n) for n in self.nodes
                           if n.get('id') not in (failed_node_id, previous_node.get('id'))
                           and n.get('config')
-                          and (not self.residential_only or n.get('ip_type') == 'residential')]
+                          and (not self.residential_only or (n.get('ip_type') == 'residential' and n.get('risk_level') != 'high'))]
         candidates.sort(key=lambda n: n.get('ping') if isinstance(n.get('ping'), (int, float)) else 10**9)
         for candidate in candidates[:self._fallback_limit]:
             if self._stop.is_set():
@@ -350,6 +353,8 @@ class ExitWeaveManager:
         node = node if node is not None else self.classify_one(node_id)
         if self.residential_only and node.get("ip_type") != "residential":
             raise ValueError("已开启仅家宽筛选，该节点类型不符合条件")
+        if self.residential_only and node.get("risk_level") == "high":
+            raise ValueError("该家宽节点风险过高，已被仅家宽筛选排除")
         # Keep the public protocol credentials while switching the VPN
         # underneath it. Restart sing-box after the new tunnel is ready to
         # recreate outbound sockets against the replacement interface.
@@ -392,6 +397,10 @@ class ExitWeaveManager:
                 "ip_type_reason": node.get("ip_type_reason", ""),
                 "ip_type_confidence": node.get("ip_type_confidence", "low"),
                 "ip_type_sources": node.get("ip_type_sources", []),
+                "risk_level": node.get("risk_level", "unknown"),
+                "risk_reasons": node.get("risk_reasons", []),
+                "num_vpn_sessions": node.get("num_vpn_sessions", 0),
+                "total_users": node.get("total_users", 0),
             }
             self._write_access_file(self.exit)
         # The gateway was stopped during handoff, so always start it after the
@@ -511,8 +520,11 @@ class ExitWeaveManager:
                 self.residential_only = bool(enabled)
                 active = dict(self.exit) if self.exit else None
             if enabled and active:
-                node = self._find_node(str(active["node_id"]))
-                if node.get("ip_type") != "residential":
+                try:
+                    node = self._find_node(str(active["node_id"]))
+                except ValueError:
+                    node = active
+                if node.get("ip_type") != "residential" or node.get("risk_level") == "high":
                     self.disconnect()
                     self._event("仅家宽已开启，已断开不符合条件的出口")
 
@@ -526,12 +538,20 @@ class ExitWeaveManager:
                 public_exit['status'] = current['status']
             supported, reason = self.tunnel.supported()
             visible = nodes.filter_candidates(self.nodes, self.residential_only)
+            country_counts: dict[str, dict[str, Any]] = {}
+            for n in visible:
+                code = str(n.get("country_short") or "")
+                if code:
+                    entry = country_counts.setdefault(
+                        code, {"country": n.get("country") or code, "count": 0})
+                    entry["count"] += 1
             return {
                 "version": config.VERSION, "demo": False, "platform_supported": supported,
                 "platform_reason": reason, "residential_only": self.residential_only,
                 "refreshing": self.refreshing, "last_refresh": self.last_refresh,
                 "source": self.source, "source_stale": bool(self.last_refresh and time.time() - self.last_refresh > config.FETCH_INTERVAL * 2),
                 "error": self.error, "nodes": [self._public_node(n) for n in visible],
+                "country_counts": country_counts, "node_pool_size": len(self.nodes),
                 "exit": public_exit, "events": list(self.events),
                 "tunnel_status": current["status"], "tunnel_log": current.get("log", []),
                 "update": self.updater.snapshot(),
@@ -583,4 +603,6 @@ class ExitWeaveManager:
         return {key: node.get(key) for key in (
             "id", "hostname", "ip", "country", "country_short", "ping", "speed", "score",
             "ip_type", "ip_type_reason", "ip_type_confidence", "ip_type_sources", "owner", "asn", "location",
+            "risk_level", "risk_reasons", "risk_score", "is_proxy", "is_vpn", "is_tor",
+            "num_vpn_sessions", "total_users", "first_seen", "last_seen",
         )}

@@ -27,6 +27,7 @@ const labels = {
   hosting: '机房',
   unknown: '未知',
 };
+const riskLabels = { low: '低风险', medium: '中风险', high: '高风险', unknown: '风险未知' };
 
 async function req(path, options = {}) {
   const response = await fetch(path, {
@@ -145,10 +146,12 @@ function renderRows() {
   const query = $('search-input').value.trim().toLowerCase();
   const type = $('type-filter').value;
   const country = $('country-filter').value;
+  const risk = $('risk-filter')?.value || 'all';
   const activeNodeId = state.data?.exit?.node_id;
   const list = state.nodes.filter((node) => (
     (type === 'all' || node.ip_type === type)
     && (country === 'all' || node.country_short === country)
+    && (risk === 'all' || (node.risk_level || 'unknown') === risk)
     && [node.hostname, node.country, node.ip].join(' ').toLowerCase().includes(query)
   )).sort((left, right) => Number(right.id === activeNodeId) - Number(left.id === activeNodeId));
   $('list-count').textContent = list.length + ' / ' + state.nodes.length + ' 个节点';
@@ -159,7 +162,12 @@ function renderRows() {
     + '</small></td><td><code>' + esc(node.ip)
     + '</code></td><td><span class="type ' + esc(node.ip_type || 'unknown') + '">'
     + (labels[node.ip_type] || labels.unknown) + '<small>'
-    + esc(node.ip_type_confidence || 'low') + ' 置信度</small></span></td><td>'
+    + esc(node.ip_type_confidence || 'low') + ' 置信度</small></span> '
+    + '<span class="risk ' + esc(node.risk_level || 'unknown') + '" title="'
+    + esc((node.risk_reasons || []).join(', ')) + '">'
+    + (riskLabels[node.risk_level] || riskLabels.unknown)
+    + (node.num_vpn_sessions ? '<small>' + node.num_vpn_sessions + ' VPN会话</small>' : '')
+    + '</span></td><td>'
     + (node.ping > 0 ? Math.round(node.ping) + ' ms' : '—') + '</td><td>'
     + ((node.speed || 0) >= 1e6 ? Math.round(node.speed / 1e6) + ' Mbps' : '—')
     + '</td><td><button class="button primary small connect" data-id="'
@@ -360,12 +368,21 @@ function render(data) {
     + counts.hosting + ' / ' + counts.unknown;
   const select = $('country-filter');
   const previous = select.value;
-  const countries = [...new Map(state.nodes.filter((node) => node.country_short).map((node) => [
-    node.country_short, node.country || node.country_short,
-  ])).entries()].sort((a, b) => a[1].localeCompare(b[1], 'zh-CN'));
-  select.innerHTML = '<option value="all">所有国家</option>' + countries.map((country) => (
-    '<option value="' + esc(country[0]) + '">' + esc(country[1]) + '</option>'
-  )).join('');
+  const countryMap = new Map();
+  state.nodes.forEach((node) => {
+    if (!node.country_short) return;
+    const entry = countryMap.get(node.country_short)
+      || { name: node.country || node.country_short, count: 0 };
+    entry.count += 1;
+    countryMap.set(node.country_short, entry);
+  });
+  const countries = [...countryMap.entries()]
+    .sort((a, b) => b[1].count - a[1].count || a[1].name.localeCompare(b[1].name, 'zh-CN'));
+  select.innerHTML = '<option value="all">所有国家 (' + state.nodes.length + ')</option>'
+    + countries.map((country) => (
+      '<option value="' + esc(country[0]) + '">' + esc(country[1].name)
+      + ' (' + country[1].count + ')</option>'
+    )).join('');
   if (countries.some((country) => country[0] === previous)) select.value = previous;
 
   const activeExit = data.exit;
@@ -562,7 +579,7 @@ $('residential-toggle').onchange = async (event) => {
   }
 };
 
-['search-input', 'type-filter', 'country-filter'].forEach((id) => {
+['search-input', 'type-filter', 'country-filter', 'risk-filter'].forEach((id) => {
   $(id).addEventListener(id === 'search-input' ? 'input' : 'change', renderRows);
 });
 

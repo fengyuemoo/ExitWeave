@@ -15,6 +15,7 @@ test('connected node is shown first and clearly marked in the directory', () => 
     'search-input': { value: '' },
     'type-filter': { value: 'all' },
     'country-filter': { value: 'all' },
+    'risk-filter': { value: 'all' },
     'list-count': { textContent: '' },
     'node-rows': { innerHTML: '' },
   };
@@ -28,6 +29,7 @@ test('connected node is shown first and clearly marked in the directory', () => 
       pendingAction: null,
     },
     labels: { unknown: '未知' },
+    riskLabels: { low: '低风险', medium: '中风险', high: '高风险', unknown: '风险未知' },
     $: (id) => elements[id],
     document: { querySelectorAll: () => [] },
     esc: (value) => String(value ?? ''),
@@ -75,4 +77,36 @@ test('connection logs show protocol errors even while OpenVPN is connected', () 
   vm.runInNewContext('renderLogs({ protocol_status: { available: true, log: [] } });', context);
   assert.equal(elements['protocol-state'].textContent, '协议进程正在运行');
   assert.equal(elements['protocol-log'].textContent, '暂无 sing-box 输出');
+});
+
+test('risk badge and session count are shown for nodes', () => {
+  const elements = {
+    'search-input': { value: '' },
+    'type-filter': { value: 'all' },
+    'country-filter': { value: 'all' },
+    'risk-filter': { value: 'high' },
+    'list-count': { textContent: '' },
+    'node-rows': { innerHTML: '' },
+  };
+  const context = {
+    state: {
+      nodes: [
+        { id: 'safe', country: 'JP', hostname: 'safe.example', ip: '192.0.2.1', risk_level: 'low' },
+        { id: 'risky', country: 'JP', hostname: 'risky.example', ip: '192.0.2.2',
+          risk_level: 'high', risk_reasons: ['many_sessions'], num_vpn_sessions: 42 },
+      ],
+      data: { exit: null, platform_supported: true },
+      pendingAction: null,
+    },
+    labels: { unknown: '未知' },
+    riskLabels: { low: '低风险', medium: '中风险', high: '高风险', unknown: '风险未知' },
+    $: (id) => elements[id],
+    document: { querySelectorAll: () => [] },
+    esc: (value) => String(value ?? ''),
+  };
+  vm.runInNewContext(renderRowsSource + '; renderRows();', context);
+  assert.match(elements['node-rows'].innerHTML, /risky\.example/);
+  assert.doesNotMatch(elements['node-rows'].innerHTML, /safe\.example/);
+  assert.match(elements['node-rows'].innerHTML, /高风险/);
+  assert.match(elements['node-rows'].innerHTML, /42 人在用/);
 });
