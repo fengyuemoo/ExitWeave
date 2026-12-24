@@ -633,7 +633,22 @@ function renderProtocolLinks(credentials) {
 
 async function copyText(value, success) {
   try {
-    await navigator.clipboard.writeText(value);
+    try {
+      await navigator.clipboard.writeText(value);
+    } catch {
+      // Panel is served over plain HTTP, where the async clipboard API
+      // is unavailable outside localhost; fall back to execCommand.
+      const fallback = document.createElement('textarea');
+      fallback.value = value;
+      fallback.setAttribute('readonly', '');
+      fallback.style.position = 'fixed';
+      fallback.style.left = '-9999px';
+      document.body.appendChild(fallback);
+      fallback.select();
+      const copied = document.execCommand('copy');
+      fallback.remove();
+      if (!copied) throw Error('clipboard copy unavailable');
+    }
     note(success);
   } catch {
     note('复制失败，请手动选择链接', true);

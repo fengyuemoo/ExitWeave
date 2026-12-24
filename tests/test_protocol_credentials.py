@@ -62,14 +62,14 @@ class ProtocolCredentialTests(unittest.TestCase):
         manager.connect('replacement')
         self.assertEqual(manager.credentials()['links'], original)
 
-    def test_explicit_disconnect_still_invalidates_previous_identity(self):
+    def test_explicit_disconnect_keeps_identity_for_client_configs(self):
         manager = self.manager
         manager.connect('working')
         original = manager.credentials()
         manager.disconnect()
         manager.connect('replacement')
-        self.assertNotEqual(manager.credentials()['links']['vless'], original['links']['vless'])
-        self.assertNotEqual(manager.credentials()['subscription_url'], original['subscription_url'])
+        self.assertEqual(manager.credentials()['links']['vless'], original['links']['vless'])
+        self.assertEqual(manager.credentials()['subscription_url'], original['subscription_url'])
 
     def test_first_connections_can_fail_without_starting_protocols(self):
         manager = self.manager
@@ -81,7 +81,7 @@ class ProtocolCredentialTests(unittest.TestCase):
         manager.connect('working')
         self.assertTrue(manager.credentials()['links']['vless'].startswith('vless://'))
 
-    def test_disconnect_after_failed_switch_clears_retained_identity(self):
+    def test_disconnect_after_failed_switch_keeps_retained_identity(self):
         manager = self.manager
         manager.connect('working')
         original = manager.credentials()
@@ -90,10 +90,10 @@ class ProtocolCredentialTests(unittest.TestCase):
             manager.connect('unavailable')
         self.assertIsNotNone(manager._retained_protocol_credentials)
         manager.disconnect()
-        self.assertIsNone(manager._retained_protocol_credentials)
+        self.assertIsNotNone(manager._retained_protocol_credentials)
         manager.tunnel.connect.side_effect = None
         manager.connect('replacement')
-        self.assertNotEqual(manager.credentials()['links']['vless'], original['links']['vless'])
+        self.assertEqual(manager.credentials()['links']['vless'], original['links']['vless'])
 
     def test_retained_identity_is_not_an_active_exit_or_public_state(self):
         manager = self.manager

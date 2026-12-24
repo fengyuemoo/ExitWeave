@@ -39,9 +39,10 @@ class ExitWeaveManager:
         self._classifier: threading.Thread | None = None
         self._protocol_generation: int | None = None
         self._protocol_retry_at = 0.0
-        # Retain the public protocol identity across failed node selections.
-        # Explicit disconnect and process restart still invalidate it.
+        # Protocol/SOCKS identity persists across switches, disconnects and
+        # restarts so client configs (v2rayN etc.) keep working.
         self._retained_protocol_credentials: dict[str, str] | None = None
+        self._load_persistent_credentials()
         self._connection_task: dict[str, Any] = {'state': 'idle', 'running': False}
         self._connection_requests: dict[str, dict[str, Any]] = {}
         self._connection_worker: threading.Thread | None = None
@@ -57,6 +58,33 @@ class ExitWeaveManager:
     @property
     def _access_file(self):
         return config.DATA_DIR / 'active-access.json'
+
+    @property
+    def _credentials_file(self):
+        return config.DATA_DIR / 'protocol-credentials.json'
+
+    def _load_persistent_credentials(self) -> None:
+        try:
+            data = json.loads(self._credentials_file.read_text(encoding='utf-8'))
+            keys = ('vless_uuid', 'vmess_uuid', 'trojan_password',
+                    'subscription_token', 'socks_username', 'socks_password')
+            if all(data.get(key) for key in keys):
+                self._retained_protocol_credentials = {key: data[key] for key in keys}
+        except (OSError, ValueError):
+            pass
+
+    def _save_persistent_credentials(self) -> None:
+        if not self._retained_protocol_credentials:
+            return
+        try:
+            self._credentials_file.parent.mkdir(parents=True, exist_ok=True)
+            temporary = self._credentials_file.with_suffix('.tmp')
+            temporary.write_text(
+                json.dumps(self._retained_protocol_credentials) + '\n', encoding='utf-8')
+            os.chmod(temporary, 0o600)
+            os.replace(temporary, self._credentials_file)
+        except OSError:
+            pass
 
     def _clear_access_file(self) -> None:
         try:
@@ -364,11 +392,22 @@ class ExitWeaveManager:
         try:
             self.tunnel.connect(node)
             port = config.PROXY_BASE_PORT
-            username = "ew" + secrets.token_urlsafe(6).replace("-", "a").replace("_", "b")[:8]
-            password = secrets.token_urlsafe(18)
+            retained = self._retained_protocol_credentials or {}
+            username = retained.get('socks_username') or (
+                "ew" + secrets.token_urlsafe(6).replace("-", "a").replace("_", "b")[:8])
+            password = retained.get('socks_password') or secrets.token_urlsafe(18)
             proxy = self.proxy_settings.snapshot()
-            protocol_credentials = (self._retained_protocol_credentials
-                                    or self.protocols.new_credentials())
+            if self._retained_protocol_credentials:
+                protocol_credentials = {
+                    key: self._retained_protocol_credentials[key]
+                    for key in ('vless_uuid', 'vmess_uuid', 'trojan_password',
+                                'subscription_token')}
+            else:
+                protocol_credentials = self.protocols.new_credentials()
+                self._retained_protocol_credentials = {
+                    **protocol_credentials,
+                    'socks_username': username, 'socks_password': password}
+                self._save_persistent_credentials()
             socks = Socks5Server(port, username, password,
                                  tunnel_ready=lambda: self.tunnel.status()["status"] == "up",
                                  host=proxy['listen_host'],
@@ -434,12 +473,13 @@ class ExitWeaveManager:
         self._protocol_generation = None
         self._protocol_retry_at = 0.0
         with self.lock:
-            if preserve_credentials:
-                keys = ('vless_uuid', 'vmess_uuid', 'trojan_password', 'subscription_token')
-                if self.exit and all(key in self.exit for key in keys):
-                    self._retained_protocol_credentials = {key: self.exit[key] for key in keys}
-            else:
-                self._retained_protocol_credentials = None
+            keys = ('vless_uuid', 'vmess_uuid', 'trojan_password', 'subscription_token')
+            if self.exit and all(key in self.exit for key in keys):
+                retained = {key: self.exit[key] for key in keys}
+                retained['socks_username'] = self.exit.get('username', '')
+                retained['socks_password'] = self.exit.get('password', '')
+                self._retained_protocol_credentials = retained
+                self._save_persistent_credentials()
             socks, self.socks = self.socks, None
             had_exit = self.exit is not None or self.tunnel.active_node() is not None
             self.exit = None

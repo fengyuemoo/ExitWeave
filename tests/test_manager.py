@@ -1,4 +1,6 @@
+import tempfile
 import unittest
+from pathlib import Path
 from unittest.mock import patch
 
 from exitweave import config, nodes
@@ -46,6 +48,11 @@ class ManagerTests(unittest.TestCase):
             def links(self, domain, socks):
                 return {}
 
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        data_patch = patch.object(config, 'DATA_DIR', Path(directory.name))
+        data_patch.start()
+        self.addCleanup(data_patch.stop)
         manager = ExitWeaveManager()
         protocols = FakeProtocols()
         manager.protocols = protocols
