@@ -48,8 +48,8 @@ class ExitWeaveManager:
         self._restore_delay = 2.0
         self._restore_attempts = 3
         self._fallback_limit = 5
-        self._egress_probe_interval = 30.0
-        self._egress_fail_threshold = 3
+        self._egress_probe_interval = 15.0
+        self._egress_fail_threshold = 2
         self._egress_failures = 0
         self._egress_probe_at = 0.0
         self._clear_access_file()

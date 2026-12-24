@@ -28,7 +28,9 @@ class TunnelError(RuntimeError):
 
 def _check_egress(interface: str) -> None:
     """Require a TCP connection through the VPN before accepting the tunnel."""
-    targets = ("1.1.1.1", "8.8.8.8", "9.9.9.9")
+    # Anycast DNS IPs can stay reachable while general traffic times out,
+    # so also probe ordinary web endpoints by resolved address.
+    targets = ("1.1.1.1", "8.8.8.8", "9.9.9.9", "142.250.72.14", "93.184.215.14")
 
     def probe(address: str) -> str:
         try:
@@ -43,8 +45,8 @@ def _check_egress(interface: str) -> None:
 
     with ThreadPoolExecutor(max_workers=len(targets)) as pool:
         errors = list(pool.map(probe, targets))
-    if all(errors):
-        raise TunnelError("OpenVPN 握手完成，但隧道出站探测失败：" + " | ".join(errors))
+    if sum(1 for e in errors if not e) < 2:
+        raise TunnelError("OpenVPN 握手完成，但隧道出站探测失败：" + " | ".join(e for e in errors if e))
 
 
 def _prepare_config(config_text: str) -> str:
