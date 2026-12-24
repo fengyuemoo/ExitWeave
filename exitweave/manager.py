@@ -52,6 +52,8 @@ class ExitWeaveManager:
         self._egress_probe_interval = 15.0
         self._egress_fail_threshold = 2
         self._egress_failures = 0
+        self._test_results: dict[str, dict[str, Any]] = {}
+        self._testing_node_id: str | None = None
         self._egress_probe_at = 0.0
         self._clear_access_file()
 
@@ -260,6 +262,27 @@ class ExitWeaveManager:
                 if item.get("id") == node_id:
                     return item
         raise ValueError("找不到该节点，请先刷新节点列表")
+
+    def test_node(self, node_id: str) -> dict[str, Any]:
+        # Async: the probe takes ~12s and long panel requests can be cut
+        # by the client's proxy path; result arrives via snapshot polling.
+        node = self._find_node(node_id)
+        with self.lock:
+            if self._testing_node_id:
+                return {"node_id": self._testing_node_id, "testing": True}
+            self._testing_node_id = node_id
+        def run() -> None:
+            try:
+                probe = self.tunnel.probe_node(node)
+                result = {"available": probe["ok"], "message": probe["message"]}
+            except Exception as exc:
+                result = {"available": False, "message": f"测试失败：{exc}"}
+            with self.lock:
+                self._test_results[node_id] = result
+                self._testing_node_id = None
+            self._event(f"测试节点 {node.get('hostname') or node_id}：{result['message']}")
+        threading.Thread(target=run, daemon=True).start()
+        return {"node_id": node_id, "testing": True}
 
     def classify_one(self, node_id: str) -> dict[str, Any]:
         node = self._find_node(node_id)
@@ -599,6 +622,8 @@ class ExitWeaveManager:
                 'protocol_settings': self._safe_protocol_settings(),
                 'protocol_status': self.protocols.status(),
                 'connection_task': dict(self._connection_task),
+                'test_results': dict(self._test_results),
+                'testing_node_id': self._testing_node_id,
             }
 
     def _safe_protocol_settings(self) -> dict[str, str]:

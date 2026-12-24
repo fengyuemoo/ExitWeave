@@ -143,6 +143,18 @@ function esc(value) {
 }
 
 function renderRows() {
+  if (state.data) {
+    const results = state.data.test_results || {};
+    state.testResults = Object.fromEntries(
+      Object.entries(results).map(([id, r]) => [id, !!r.available]));
+    if (state.testingNodeId && !state.data.testing_node_id
+        && results[state.testingNodeId]) {
+      const r = results[state.testingNodeId];
+      note((r.available ? '✓ ' : '✗ ') + (r.message || ''), !r.available);
+    }
+    if (state.data.testing_node_id) state.testingNodeId = state.data.testing_node_id;
+    else if (state.testingNodeId && results[state.testingNodeId]) state.testingNodeId = null;
+  }
   const query = $('search-input').value.trim().toLowerCase();
   const type = $('type-filter').value;
   const country = $('country-filter').value;
@@ -170,7 +182,12 @@ function renderRows() {
     + '</span></td><td>'
     + (node.ping > 0 ? Math.round(node.ping) + ' ms' : '—') + '</td><td>'
     + ((node.speed || 0) >= 1e6 ? Math.round(node.speed / 1e6) + ' Mbps' : '—')
-    + '</td><td><button class="button primary small connect" data-id="'
+    + '</td><td><button class="button secondary small test-node" data-id="'
+    + esc(node.id) + '" ' + (state.testingNodeId ? 'disabled' : '')
+    + '>' + (state.testingNodeId === node.id ? '测试中…'
+      : state.testResults?.[node.id] === true ? '✓ 可用'
+      : state.testResults?.[node.id] === false ? '✗ 不可用' : '测试') + '</button> '
+    + '<button class="button primary small connect" data-id="'
     + esc(node.id) + '" ' + ((!state.data?.platform_supported || state.pendingAction?.type === 'connect'
       || state.connectionRequest || state.data?.connection_task?.running) ? 'disabled' : '')
     + '>' + (state.pendingAction?.type === 'connect' && state.pendingAction.nodeId === node.id
@@ -178,6 +195,9 @@ function renderRows() {
   )).join('') : '<tr><td colspan="6" class="loading">没有符合条件的节点</td></tr>';
   document.querySelectorAll('.connect').forEach((button) => {
     button.onclick = () => connect(button.dataset.id);
+  });
+  document.querySelectorAll('.test-node').forEach((button) => {
+    button.onclick = () => testNode(button.dataset.id);
   });
 }
 
@@ -629,6 +649,19 @@ function renderProtocolLinks(credentials) {
     button.onclick = () => copyText(credentials.links[button.dataset.kind], '协议链接已复制');
   });
   $('subscription-copy').onclick = () => copyText(credentials.subscription_url, '订阅链接已复制');
+}
+
+async function testNode(nodeId) {
+  state.testingNodeId = nodeId;
+  renderRows();
+  try {
+    await post('/api/test-node', { node_id: nodeId });
+    note('正在测试节点可用性，约 12 秒出结果');
+  } catch (error) {
+    state.testingNodeId = null;
+    note('测试失败：' + error.message, true);
+    renderRows();
+  }
 }
 
 async function copyText(value, success) {

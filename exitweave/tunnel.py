@@ -119,6 +119,69 @@ class TunnelManager:
                 "log": self._log[-20:],
             }
 
+    def probe_node(self, node: dict[str, Any], timeout: float = 40) -> dict[str, Any]:
+        """Real tunnel test on a throwaway tun device (route-nopull).
+
+        A TLS-only handshake is not enough: nodes can pass VERIFY OK and
+        still never complete initialization or forward traffic.
+        """
+        if not node.get("config"):
+            return {"ok": False, "message": "节点缺少 OpenVPN 配置"}
+        fd, path = tempfile.mkstemp(prefix="exitweave-probe-", suffix=".ovpn",
+                                     dir=config.DATA_DIR)
+        process = None
+        try:
+            os.fchmod(fd, 0o600)
+            with os.fdopen(fd, "w", encoding="utf-8") as stream:
+                config_text = "\n".join(
+                    line for line in _prepare_config(str(node["config"])).splitlines()
+                    if not line.strip().lower().startswith(("dev ", "dev-node")))
+                stream.write(config_text)
+                stream.write("\ndev tun99\npull-filter ignore \"redirect-gateway\"\npull-filter ignore \"route \"\n"
+                             "connect-timeout 15\nverb 3\n")
+            log_path = path + ".log"
+            process = subprocess.Popen(
+                [config.OPENVPN_BIN, "--config", path, "--auth-nocache",
+                 "--connect-retry-max", "1", "--log", log_path],
+                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                stdin=subprocess.DEVNULL, start_new_session=True)
+            deadline = time.monotonic() + timeout
+            text = ""
+            while time.monotonic() < deadline:
+                try:
+                    text = Path(log_path).read_text(encoding="utf-8", errors="replace")
+                except OSError:
+                    text = ""
+                if "AUTH_FAILED" in text:
+                    return {"ok": False, "message": "认证失败 AUTH_FAILED"}
+                if "Initialization Sequence Completed" in text:
+                    try:
+                        _check_egress("tun99")
+                    except TunnelError:
+                        return {"ok": False, "message": "隧道已建立但出站不通"}
+                    return {"ok": True, "message": "隧道与出站均正常，可连接"}
+                if process.poll() is not None:
+                    break
+                time.sleep(0.5)
+            try:
+                text = Path(log_path).read_text(encoding="utf-8", errors="replace")
+            except OSError:
+                pass
+            if "AUTH_FAILED" in text:
+                return {"ok": False, "message": "认证失败 AUTH_FAILED"}
+            tail = [line.strip() for line in text.splitlines() if line.strip()][-3:]
+            detail = " | ".join(tail)[-220:] if tail else "无输出"
+            return {"ok": False, "message": f"握手超时，节点不可用（{detail}）"}
+        finally:
+            if process is not None and process.poll() is None:
+                process.terminate()
+                try:
+                    process.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    process.kill()
+            Path(path).unlink(missing_ok=True)
+            Path(path + ".log").unlink(missing_ok=True)
+
     def connect(self, node: dict[str, Any], timeout: float = 45) -> None:
         supported, reason = self.supported()
         if not supported:
