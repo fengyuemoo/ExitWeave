@@ -37,3 +37,5 @@
 .routing-ports span{background:#0c1316;border:1px solid #1e2b30;border-radius:8px;padding:6px 10px}
 
 .node-pager{display:flex;align-items:center;justify-content:center;gap:14px;padding:14px;font-size:13px;color:var(--muted)}
+
+.fav-toggle.faved{color:#f5c542;border-color:#f5c542}

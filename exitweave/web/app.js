@@ -161,6 +161,7 @@ function renderRows() {
   const type = $('type-filter').value;
   const country = $('country-filter').value;
   const risk = $('risk-filter')?.value || 'all';
+  const fav = state.favOnly ? 'fav' : 'all';
   const activeNodeId = state.data?.exit?.node_id;
   const routing = state.data?.routing || {};
   const routingAllows = (node) => {
@@ -177,6 +178,7 @@ function renderRows() {
     && (type === 'all' || node.ip_type === type)
     && (country === 'all' || node.country_short === country)
     && (risk === 'all' || (node.risk_level || 'unknown') === risk)
+    && (fav === 'all' || (fav === 'fav') === (state.data?.routing?.favorite_node_ids || []).includes(node.id))
     && [node.hostname, node.country, node.ip].join(' ').toLowerCase().includes(query)
   )).sort((left, right) => Number(right.id === activeNodeId) - Number(left.id === activeNodeId));
   $('list-count').textContent = list.length + ' / ' + state.nodes.length + ' 个节点';
@@ -688,6 +690,12 @@ $('residential-toggle').onchange = async (event) => {
 ['search-input', 'type-filter', 'country-filter', 'risk-filter'].forEach((id) => {
   $(id).addEventListener(id === 'search-input' ? 'input' : 'change', () => { nodePage = 1; renderRows(); });
 });
+$('fav-filter').onclick = () => {
+  state.favOnly = !state.favOnly;
+  $('fav-filter').textContent = state.favOnly ? '★ 已收藏' : '☆ 已收藏';
+  $('fav-filter').classList.toggle('faved', !!state.favOnly);
+  nodePage = 1; renderRows();
+};
 
 $('reveal-button').onclick = async () => {
   if (!state.data?.exit) return;
