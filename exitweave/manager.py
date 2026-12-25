@@ -58,6 +58,7 @@ class ExitWeaveManager:
         self._test_results: dict[str, dict[str, Any]] = {}
         self._testing_node_id: str | None = None
         self._egress_probe_at = 0.0
+        self.routing = self._load_routing()
         self._clear_access_file()
 
     @property
@@ -400,7 +401,9 @@ class ExitWeaveManager:
                 raise ValueError('服务正在停止')
             if self._connection_task['running']:
                 raise ValueError('正在切换出口，请等待当前任务完成')
-            self._find_node(node_id)
+            node = self._find_node(node_id)
+            if not self._routing_allows(node):
+                raise ValueError('当前路由模式不允许连接该节点')
             task = {'id': request_id, 'node_id': node_id, 'state': 'queued',
                     'running': True, 'restored': False, 'message': '连接任务已接收'}
             self._connection_task = task
@@ -454,6 +457,83 @@ class ExitWeaveManager:
                     task.update(state='succeeded', running=False, message=message)
                 self._event(message)
 
+    # --- routing settings (aimili-style proxy settings) ---
+    def _routing_file(self):
+        return config.DATA_DIR / 'routing.json'
+
+    def _load_routing(self) -> dict[str, Any]:
+        try:
+            data = json.loads(self._routing_file().read_text(encoding='utf-8'))
+        except Exception:
+            data = {}
+        return {
+            'mode': data.get('mode') if data.get('mode') in ('auto','favorites','fixed_ip','fixed_region') else 'auto',
+            'force_country': str(data.get('force_country') or ''),
+            'fixed_node_id': str(data.get('fixed_node_id') or ''),
+            'favorite_node_ids': [str(x) for x in data.get('favorite_node_ids', []) if x],
+            'ip_type': data.get('ip_type') if data.get('ip_type') in ('all','residential','hosting') else 'all',
+        }
+
+    def _save_routing(self) -> None:
+        try:
+            config.DATA_DIR.mkdir(parents=True, exist_ok=True)
+            tmp = self._routing_file().with_suffix('.tmp')
+            tmp.write_text(json.dumps(self.routing, ensure_ascii=False), encoding='utf-8')
+            tmp.replace(self._routing_file())
+        except Exception:
+            pass
+
+    def _routing_allows(self, node: dict[str, Any]) -> bool:
+        ip_type = self.routing.get('ip_type', 'all')
+        if ip_type == 'residential' and not (node.get('ip_type') in ('residential','mobile') and node.get('ip_type_confidence') in ('medium','high')):
+            return False
+        if ip_type == 'hosting' and node.get('ip_type') != 'hosting':
+            return False
+        mode = self.routing.get('mode', 'auto')
+        if mode == 'favorites':
+            return str(node.get('id')) in self.routing.get('favorite_node_ids', [])
+        if mode == 'fixed_region' and self.routing.get('force_country'):
+            return str(node.get('country_short') or '').upper() == self.routing['force_country'].upper() or node.get('country') == self.routing['force_country']
+        if mode == 'fixed_ip' and self.routing.get('fixed_node_id'):
+            return str(node.get('id')) == self.routing['fixed_node_id']
+        return True
+
+    def set_routing(self, mode: str, force_country: str = '', ip_type: str = 'all') -> dict[str, Any]:
+        if mode not in ('auto','favorites','fixed_ip','fixed_region'):
+            raise ValueError('无效的路由模式')
+        if mode == 'fixed_region' and not force_country:
+            raise ValueError('请选择要锁定的国家')
+        if mode == 'fixed_ip' and not (self.exit and self.exit.get('node_id')):
+            raise ValueError('启用固定 IP 前，请先连接一个要锁定的节点')
+        with self.lock:
+            self.routing['mode'] = mode
+            self.routing['ip_type'] = ip_type if ip_type in ('all','residential','hosting') else 'all'
+            self.routing['force_country'] = force_country if mode == 'fixed_region' else ''
+            if mode == 'fixed_ip':
+                self.routing['fixed_node_id'] = str(self.exit['node_id'])
+            self._save_routing()
+            active = dict(self.exit) if self.exit else None
+        self._event(f'路由模式已更新：{mode}')
+        if active:
+            try:
+                node = self._find_node(str(active['node_id']))
+            except Exception:
+                node = active
+            if not self._routing_allows(node):
+                self.disconnect()
+                self._event('当前出口不符合新路由规则，已断开')
+        return dict(self.routing)
+
+    def toggle_favorite(self, node_id: str) -> dict[str, Any]:
+        with self.lock:
+            favs = self.routing.setdefault('favorite_node_ids', [])
+            if node_id in favs:
+                favs.remove(node_id)
+            else:
+                favs.append(node_id)
+            self._save_routing()
+            return {'favorite_node_ids': list(favs)}
+
     def _restore_exit(self, previous_node: dict[str, Any], failed_node_id: str) -> tuple[bool, str]:
         """Retry the previous exit, then fall back to other nodes.
 
@@ -481,6 +561,7 @@ class ExitWeaveManager:
             candidates = [dict(n) for n in self.nodes
                           if n.get('id') not in (failed_node_id, previous_node.get('id'))
                           and n.get('config')
+                          and self._routing_allows(n)
                           and (not self.residential_only or (n.get('ip_type') == 'residential' and n.get('risk_level') != 'high'))]
         candidates.sort(key=lambda n: n.get('ping') if isinstance(n.get('ping'), (int, float)) else 10**9)
         for candidate in candidates[:self._fallback_limit]:
@@ -500,6 +581,8 @@ class ExitWeaveManager:
             raise ValueError("已开启仅家宽筛选，该节点类型不符合条件")
         if self.residential_only and node.get("risk_level") == "high":
             raise ValueError("该家宽节点风险过高，已被仅家宽筛选排除")
+        if not self._routing_allows(node):
+            raise ValueError("当前路由模式不允许连接该节点")
         # Keep the public protocol credentials while switching the VPN
         # underneath it. Restart sing-box after the new tunnel is ready to
         # recreate outbound sockets against the replacement interface.
@@ -726,7 +809,7 @@ class ExitWeaveManager:
                 'protocol_status': self.protocols.status(),
                 'connection_task': dict(self._connection_task),
                 'test_results': dict(self._test_results),
-                'testing_node_id': self._testing_node_id,
+                'testing_node_id': self._testing_node_id, 'routing': dict(self.routing),
             }
 
     def _safe_protocol_settings(self) -> dict[str, str]:

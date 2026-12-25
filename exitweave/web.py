@@ -176,6 +176,10 @@ def make_handler(manager: ExitWeaveManager, token: str) -> type[BaseHTTPRequestH
                     result: dict[str, Any] = {"ok": True}
                 elif path == "/api/add-node":
                     result = {"ok": True, **manager.add_node(str(body.get("name", "")), str(body.get("country", "")), str(body.get("config", "")))}
+                elif path == "/api/routing":
+                    result = {"ok": True, "routing": manager.set_routing(str(body.get("mode", "auto")), str(body.get("force_country", "")), str(body.get("ip_type", "all")))}
+                elif path == "/api/favorite":
+                    result = {"ok": True, **manager.toggle_favorite(str(body.get("node_id", "")))}
                 elif path == "/api/delete-node":
                     result = {"ok": True, **manager.delete_node(str(body.get("node_id", "")))}
                 elif path == "/api/test-node":

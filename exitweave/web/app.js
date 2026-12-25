@@ -192,6 +192,7 @@ function renderRows() {
       || state.connectionRequest || state.data?.connection_task?.running) ? 'disabled' : '')
     + '>' + (state.pendingAction?.type === 'connect' && state.pendingAction.nodeId === node.id
       ? '正在连接…' : '连接') + '</button> '
+    + '<button class="button secondary small fav-node' + ((state.data?.routing?.favorite_node_ids||[]).includes(node.id) ? ' faved' : '') + '" data-id="' + esc(node.id) + '">' + ((state.data?.routing?.favorite_node_ids||[]).includes(node.id) ? '★' : '☆') + '</button> '
     + '<button class="button secondary small delete-node" data-id="'
     + esc(node.id) + '">删除</button></td></tr>'
   )).join('') : '<tr><td colspan="6" class="loading">没有符合条件的节点</td></tr>';
@@ -203,6 +204,9 @@ function renderRows() {
   });
   document.querySelectorAll('.delete-node').forEach((button) => {
     button.onclick = () => deleteNode(button.dataset.id);
+  });
+  document.querySelectorAll('.fav-node').forEach((button) => {
+    button.onclick = async () => { await post('/api/favorite', {node_id: button.dataset.id}); await refresh(); };
   });
 }
 
@@ -567,6 +571,33 @@ $('token-form').onsubmit = async (event) => {
   }
 };
 
+let routingMode = 'auto'; let routingIpType = 'all';
+const routingDescs = {auto:'ℹ️ 自动配置：全自动测试并选择最佳 IP。当前节点没有失效时不再更换 IP；失效时立刻自动漂移到其他最快的可用节点。',favorites:'ℹ️ 仅用收藏：只连接 ☆ 收藏的节点。所有收藏都不可用时，代理会中断，不会回退到未收藏节点。',fixed_region:'ℹ️ 固定地区：只连接所选国家的节点，失效时只在该国内切换。该国节点均不可用时，代理会中断。',fixed_ip:'ℹ️ 固定 IP：锁定当前节点，不自动切换。节点失效时会尝试重连同一节点，适合需要固定出口 IP 的场景。'};
+function renderRouting() {
+  document.querySelectorAll('#routing-cards button').forEach((b) => b.classList.toggle('active', b.dataset.mode === routingMode));
+  $('routing-country-group').classList.toggle('hidden', routingMode !== 'fixed_region');
+  $('routing-desc').textContent = routingDescs[routingMode] || '';
+  document.querySelectorAll('#routing-ip-cards button').forEach((b) => b.classList.toggle('active', b.dataset.ip === routingIpType));
+}
+document.querySelectorAll('#routing-cards button').forEach((b) => { b.onclick = () => { routingMode = b.dataset.mode; renderRouting(); }; });
+document.querySelectorAll('#routing-ip-cards button').forEach((b) => { b.onclick = () => { routingIpType = b.dataset.ip; renderRouting(); }; });
+$('open-routing-button').onclick = () => {
+  closeUtilityMenu();
+  const r = state.data?.routing || {};
+  routingMode = r.mode || 'auto'; routingIpType = r.ip_type || 'all';
+  $('routing-current').textContent = state.data?.exit ? ('当前出口：' + (state.data.exit.country || '') + ' ' + (state.data.exit.ip || '')) : '当前出口：未连接';
+  const counts = state.data?.country_counts || {};
+  $('routing-country').innerHTML = Object.entries(counts).sort((a,b)=>b[1].count-a[1].count).map(([code,v]) => '<option value="' + code + '">' + v.country + ' (' + v.count + ')</option>').join('');
+  if (r.force_country) $('routing-country').value = r.force_country;
+  renderRouting();
+  $('routing-dialog').showModal();
+};
+$('routing-save').onclick = async () => {
+  try {
+    await post('/api/routing', {mode: routingMode, force_country: $('routing-country').value, ip_type: routingIpType});
+    $('routing-dialog').close(); note('代理设置已保存'); await refresh();
+  } catch (e) { note('保存失败：' + e.message, true); }
+};
 $('add-node-button').onclick = () => $('add-node-dialog').showModal();
 $('add-node-save').onclick = addNode;
 $('refresh-button').onclick = async () => {
