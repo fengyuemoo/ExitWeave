@@ -33,7 +33,8 @@ logger = logging.getLogger(__name__)
 IP_CACHE_FILE = config.DATA_DIR / "ip_cache.json"
 IP_CACHE_TTL = 7 * 24 * 60 * 60
 CLASSIFICATION_VERSION = 2
-NODE_POOL_TTL = 24 * 60 * 60
+NODE_POOL_TTL = 72 * 60 * 60
+NODE_POOL_FILE = config.DATA_DIR / "node_pool.json"
 _cache_lock = threading.RLock()
 _provider_lock = threading.Lock()
 _provider_cooldowns: dict[str, float] = {}
@@ -267,6 +268,21 @@ def merge_node_pool(existing: list[dict[str, Any]], found: list[dict[str, Any]],
         node["last_seen"] = now
         pool[node["id"]] = node
     return list(pool.values())
+
+def save_node_pool(pool: list[dict[str, Any]]) -> None:
+    try:
+        NODE_POOL_FILE.write_text(json.dumps(pool, ensure_ascii=False), encoding="utf-8")
+    except OSError:
+        pass
+
+def load_node_pool() -> list[dict[str, Any]]:
+    try:
+        data = json.loads(NODE_POOL_FILE.read_text(encoding="utf-8"))
+        now = time.time()
+        return [n for n in data if isinstance(n, dict) and n.get("id")
+                and now - float(n.get("last_seen") or now) <= NODE_POOL_TTL]
+    except (OSError, ValueError, TypeError):
+        return []
 
 def public_ip(value: Any) -> str:
     if not isinstance(value, str) or "%" in value:

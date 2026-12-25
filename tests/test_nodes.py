@@ -113,7 +113,7 @@ class NodePoolAndRiskTests(unittest.TestCase):
     def test_merge_pool_accumulates_and_expires(self):
         now = 1_000_000.0
         existing = [self._node("old-us", last_seen=now - 3600, ip_type="residential"),
-                    self._node("expired", last_seen=now - 25 * 3600)]
+                    self._node("expired", last_seen=now - 73 * 3600)]
         found = [self._node("old-us"), self._node("new-fr")]
         pool = nodes.merge_node_pool(existing, found, now=now)
         ids = {n["id"] for n in pool}

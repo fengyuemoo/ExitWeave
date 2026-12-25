@@ -23,7 +23,7 @@ class ExitWeaveManager:
         self._connection_lock = threading.RLock()
         self.proxy_settings = ProxySettings(config.DATA_DIR / 'proxy-settings.json')
         self.tunnel = TunnelManager()
-        self.nodes: list[dict[str, Any]] = []
+        self.nodes: list[dict[str, Any]] = nodes.load_node_pool()
         self.residential_only = config.RESIDENTIAL_ONLY
         self.refreshing = False
         self.last_refresh: float | None = None
@@ -229,6 +229,7 @@ class ExitWeaveManager:
                 if found:
                     # 累积多轮刷新结果（24 小时），扩大国家覆盖
                     self.nodes = nodes.merge_node_pool(self.nodes, found)
+                    nodes.save_node_pool(self.nodes)
                     pool = self.nodes
                     self.last_refresh = time.time()
                     self.source = "VPNGate"
