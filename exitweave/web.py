@@ -21,6 +21,20 @@ WEB_DIR = Path(__file__).resolve().parent / "web"
 class ExitWeaveHTTPServer(ThreadingHTTPServer):
     daemon_threads = True
     allow_reuse_address = True
+    request_queue_size = 128
+    ssl_context = None
+
+    def get_request(self):
+        sock, addr = super().get_request()
+        if self.ssl_context is not None:
+            sock.settimeout(10)
+            try:
+                sock = self.ssl_context.wrap_socket(sock, server_side=True)
+            except Exception:
+                sock.close()
+                raise ConnectionResetError('tls handshake failed')
+            sock.settimeout(60)
+        return sock, addr
 
     def __init__(self, server_address, handler):
         if ':' in server_address[0]:
@@ -90,7 +104,7 @@ class SubscriptionHTTPServer:
                 cert, key = self.manager.protocols.certificate_paths(settings['domain'])
                 context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
                 context.load_cert_chain(str(cert), str(key))
-                server.socket = context.wrap_socket(server.socket, server_side=True)
+                server.ssl_context = context
                 self._server = server
                 __import__('threading').Thread(target=server.serve_forever, daemon=True).start()
             except Exception:
