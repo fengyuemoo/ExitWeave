@@ -115,7 +115,7 @@ class ExitWeaveManager:
                 'password': exit_data.get('password', ''),
                 'port': str(exit_data.get('port', '')),
             }
-            payload['protocol_links'] = self.protocols.links(str(payload['domain']), socks)
+            payload['protocol_links'] = self.protocols.links(str(payload['domain']), socks, self._node_label(exit_data))
             payload['subscription_url'] = (
                 f"https://{payload['domain']}:{config.SUBSCRIPTION_PORT}/sub/"
                 f"{exit_data.get('subscription_token', '')}"
@@ -470,7 +470,8 @@ class ExitWeaveManager:
                 **protocol_credentials,
                 'proxy_host': proxy['public_host'] if proxy['remote_enabled'] else '127.0.0.1',
                 'remote_enabled': proxy['remote_enabled'],
-                "ip": node.get("ip"), "ip_type": node.get("ip_type", "unknown"),
+                "ip": node.get("ip"), "country": node.get("country", ""),
+                "country_short": node.get("country_short", ""), "ip_type": node.get("ip_type", "unknown"),
                 "ip_type_reason": node.get("ip_type_reason", ""),
                 "ip_type_confidence": node.get("ip_type_confidence", "low"),
                 "ip_type_sources": node.get("ip_type_sources", []),
@@ -579,6 +580,14 @@ class ExitWeaveManager:
             self._refresh_subscription_safely()
         return result
 
+    @staticmethod
+    def _node_label(exit_data: dict[str, Any] | None) -> str:
+        if not exit_data:
+            return ''
+        country = exit_data.get('country') or exit_data.get('country_short') or ''
+        ip = exit_data.get('ip') or ''
+        return ' '.join(x for x in (str(country), str(ip)) if x)
+
     def subscription(self, token: str) -> str | None:
         with self.lock:
             if not self.exit or not secrets.compare_digest(
@@ -590,7 +599,7 @@ class ExitWeaveManager:
             socks = {'remote_enabled': self.proxy_settings.snapshot()['remote_enabled'],
                      'username': str(self.exit['username']), 'password': str(self.exit['password']),
                      'port': str(self.exit['port'])}
-            return self.protocols.subscription(self.protocols.links(str(protocol['domain']), socks))
+            return self.protocols.subscription(self.protocols.links(str(protocol['domain']), socks, self._node_label(self.exit)))
 
     def set_residential_only(self, enabled: bool) -> None:
         with self._connection_lock:
@@ -661,7 +670,7 @@ class ExitWeaveManager:
             if protocol['available']:
                 socks = {**credentials, 'port': str(self.exit['port']),
                          'remote_enabled': self.proxy_settings.snapshot()['remote_enabled']}
-                result.update(links=self.protocols.links(str(protocol['domain']), socks),
+                result.update(links=self.protocols.links(str(protocol['domain']), socks, self._node_label(self.exit)),
                               subscription_url=(f"https://{protocol['domain']}:{config.SUBSCRIPTION_PORT}/sub/"
                                                 f"{self.exit['subscription_token']}"))
             return result

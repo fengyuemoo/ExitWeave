@@ -179,15 +179,17 @@ class ProtocolGateway:
         return {'available': bool(running), 'domain': self._domain,
                 'error': self._error, 'log': list(self._log[-10:])}
 
-    def links(self, host: str, socks: dict[str, str] | None = None) -> dict[str, str]:
+    def links(self, host: str, socks: dict[str, str] | None = None, label: str = '') -> dict[str, str]:
+        name = label.strip() or 'ExitWeave'
+        safe_name = quote(name, safe='')
         credentials = self._credentials
         domain = self._domain
         safe_domain = quote(domain, safe='.-')
         vless_id = credentials['vless_uuid']
         vless = (f"vless://{vless_id}@{safe_domain}:{config.VLESS_PORT}"
                  f"?encryption=none&security=tls&sni={safe_domain}"
-                 f"&type=ws&host={safe_domain}&path=%2Fexitweave-vless#ExitWeave-VLESS")
-        vmess_data = {'v': '2', 'ps': 'ExitWeave-VMess', 'add': domain,
+                 f"&type=ws&host={safe_domain}&path=%2Fexitweave-vless#{safe_name}-VLESS")
+        vmess_data = {'v': '2', 'ps': f'{name}-VMess', 'add': domain,
                       'port': str(config.VMESS_PORT), 'id': credentials['vmess_uuid'],
                       'aid': '0', 'scy': 'auto', 'net': 'ws', 'type': 'none',
                       'host': domain, 'path': '/exitweave-vmess', 'tls': 'tls', 'sni': domain}
@@ -195,12 +197,12 @@ class ProtocolGateway:
         trojan_password = quote(credentials['trojan_password'], safe='')
         trojan = (f"trojan://{trojan_password}@{safe_domain}:{config.TROJAN_PORT}"
                   f"?security=tls&sni={safe_domain}&type=ws&host={safe_domain}"
-                  '&path=%2Fexitweave-trojan#ExitWeave-Trojan')
+                  f'&path=%2Fexitweave-trojan#{safe_name}-Trojan')
         links = {'vless': vless, 'vmess': vmess, 'trojan': trojan}
         if socks and socks.get('remote_enabled'):
             user, password = quote(socks['username'], safe=''), quote(socks['password'], safe='')
             port = socks['port']
-            links['socks5'] = f"socks5://{user}:{password}@{host}:{port}#ExitWeave-SOCKS5"
+            links['socks5'] = f"socks5://{user}:{password}@{host}:{port}#{safe_name}-SOCKS5"
         return links
 
     @staticmethod
