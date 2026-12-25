@@ -64,6 +64,7 @@ class ExitWeaveManager:
         self._standby_probing = False
         self._standby_target = 3
         self._standby_ttl = 1800.0
+        self._load_standby()
         self.routing = self._load_routing()
         self._clear_access_file()
 
@@ -298,6 +299,27 @@ class ExitWeaveManager:
         return {"node_id": node_id, "testing": True}
 
 
+
+    def _standby_file(self):
+        return config.DATA_DIR / 'standby.json'
+
+    def _load_standby(self) -> None:
+        try:
+            data = json.loads(self._standby_file().read_text(encoding='utf-8'))
+            self._standby_ids = [str(i) for i in data.get('ids', [])][:self._standby_target]
+            self._standby_at = {str(k): float(v) for k, v in data.get('at', {}).items()}
+        except Exception:
+            pass
+
+    def _save_standby(self) -> None:
+        try:
+            config.DATA_DIR.mkdir(parents=True, exist_ok=True)
+            tmp = self._standby_file().with_suffix('.tmp')
+            tmp.write_text(json.dumps({'ids': self._standby_ids, 'at': self._standby_at}), encoding='utf-8')
+            tmp.replace(self._standby_file())
+        except Exception:
+            pass
+
     def _standby_ok(self, node: dict[str, Any]) -> bool:
         if not node.get('config') or not self._routing_allows(node):
             return False
@@ -308,7 +330,7 @@ class ExitWeaveManager:
         return True
 
     def _standby_loop(self) -> None:
-        while not self._stop.wait(20):
+        while not self._stop.wait(5):
             try:
                 self._maintain_standby()
             except Exception as exc:
@@ -321,16 +343,23 @@ class ExitWeaveManager:
             self._standby_ids = [i for i in self._standby_ids
                                  if i in by_id and self._standby_ok(by_id[i])
                                  and now - self._standby_at.get(i, 0) < self._standby_ttl]
-            if len(self._standby_ids) >= self._standby_target or self._testing_node_id:
+            if self._testing_node_id:
                 return
-            candidates = [dict(n) for n in self.nodes
-                          if str(n.get('id')) not in self._standby_ids
-                          and self._standby_ok(n)
-                          and now - self._standby_failed_at.get(str(n.get('id')), 0) > self._standby_ttl]
-            candidates.sort(key=lambda n: n.get('ping') if isinstance(n.get('ping'), (int, float)) and n.get('ping') else 10**9)
-            self._standby_probing = True
+            if len(self._standby_ids) >= self._standby_target:
+                oldest = min(self._standby_ids, key=lambda i: self._standby_at.get(i, 0))
+                if now - self._standby_at.get(oldest, 0) < self._standby_ttl * 0.8:
+                    return
+                candidates = [dict(by_id[oldest])]
+                self._standby_probing = True
+            else:
+                candidates = [dict(n) for n in self.nodes
+                              if str(n.get('id')) not in self._standby_ids
+                              and self._standby_ok(n)
+                              and now - self._standby_failed_at.get(str(n.get('id')), 0) > 300]
+                candidates.sort(key=lambda n: n.get('ping') if isinstance(n.get('ping'), (int, float)) and n.get('ping') else 10**9)
+                self._standby_probing = True
         try:
-            for candidate in candidates[:10]:
+            for candidate in candidates[:25]:
                 if self._stop.is_set() or len(self._standby_ids) >= self._standby_target:
                     break
                 try:
@@ -348,6 +377,9 @@ class ExitWeaveManager:
                         self._event(f"预备节点就绪：{candidate.get('hostname') or cid}（{len(self._standby_ids)}/{self._standby_target}）")
                     else:
                         self._standby_failed_at[cid] = time.time()
+                        if cid in self._standby_ids:
+                            self._standby_ids.remove(cid)
+                    self._save_standby()
         finally:
             with self.lock:
                 self._standby_probing = False
