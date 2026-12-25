@@ -23,7 +23,8 @@ class ExitWeaveManager:
         self._connection_lock = threading.RLock()
         self.proxy_settings = ProxySettings(config.DATA_DIR / 'proxy-settings.json')
         self.tunnel = TunnelManager()
-        self.nodes: list[dict[str, Any]] = nodes.load_node_pool()
+        self._deleted_node_ids = nodes.load_deleted_node_ids()
+        self.nodes: list[dict[str, Any]] = [n for n in nodes.load_node_pool() if n.get('id') not in self._deleted_node_ids]
         self.residential_only = config.RESIDENTIAL_ONLY
         self.refreshing = False
         self.last_refresh: float | None = None
@@ -224,7 +225,7 @@ class ExitWeaveManager:
                 return
             self.refreshing = True
         try:
-            found = nodes.fetch_candidates()
+            found = [n for n in nodes.fetch_candidates() if n.get('id') not in self._deleted_node_ids]
             with self.lock:
                 if found:
                     # 累积多轮刷新结果（24 小时），扩大国家覆盖
@@ -284,6 +285,19 @@ class ExitWeaveManager:
             self._event(f"测试节点 {node.get('hostname') or node_id}：{result['message']}")
         threading.Thread(target=run, daemon=True).start()
         return {"node_id": node_id, "testing": True}
+
+    def delete_node(self, node_id: str) -> dict[str, Any]:
+        with self.lock:
+            if self.exit and self.exit.get('node_id') == node_id:
+                raise ValueError('当前连接的节点不能删除，请先断开或切换')
+            before = len(self.nodes)
+            self.nodes = [n for n in self.nodes if n.get('id') != node_id]
+            self._deleted_node_ids.add(node_id)
+            nodes.save_deleted_node_ids(self._deleted_node_ids)
+            nodes.save_node_pool(self.nodes)
+            self._test_results.pop(node_id, None)
+        self._event(f'已删除节点 {node_id}')
+        return {'node_id': node_id, 'deleted': before != len(self.nodes), 'node_pool_size': len(self.nodes)}
 
     def classify_one(self, node_id: str) -> dict[str, Any]:
         node = self._find_node(node_id)

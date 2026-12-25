@@ -191,13 +191,18 @@ function renderRows() {
     + esc(node.id) + '" ' + ((!state.data?.platform_supported || state.pendingAction?.type === 'connect'
       || state.connectionRequest || state.data?.connection_task?.running) ? 'disabled' : '')
     + '>' + (state.pendingAction?.type === 'connect' && state.pendingAction.nodeId === node.id
-      ? '正在连接…' : '连接') + '</button></td></tr>'
+      ? '正在连接…' : '连接') + '</button> '
+    + '<button class="button secondary small delete-node" data-id="'
+    + esc(node.id) + '">删除</button></td></tr>'
   )).join('') : '<tr><td colspan="6" class="loading">没有符合条件的节点</td></tr>';
   document.querySelectorAll('.connect').forEach((button) => {
     button.onclick = () => connect(button.dataset.id);
   });
   document.querySelectorAll('.test-node').forEach((button) => {
     button.onclick = () => testNode(button.dataset.id);
+  });
+  document.querySelectorAll('.delete-node').forEach((button) => {
+    button.onclick = () => deleteNode(button.dataset.id);
   });
 }
 
@@ -661,6 +666,17 @@ async function testNode(nodeId) {
     state.testingNodeId = null;
     note('测试失败：' + error.message, true);
     renderRows();
+  }
+}
+
+async function deleteNode(nodeId) {
+  if (!confirm('删除该节点？刷新后也不会再出现。')) return;
+  try {
+    await post('/api/delete-node', { node_id: nodeId });
+    note('节点已删除');
+    await refresh();
+  } catch (error) {
+    note('删除失败：' + error.message, true);
   }
 }
 
