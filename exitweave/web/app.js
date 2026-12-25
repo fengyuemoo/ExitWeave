@@ -180,8 +180,8 @@ function renderRows() {
     && (risk === 'all' || (node.risk_level || 'unknown') === risk)
     && (fav === 'all' || (fav === 'fav') === (state.data?.routing?.favorite_node_ids || []).includes(node.id))
     && [node.hostname, node.country, node.ip].join(' ').toLowerCase().includes(query)
-  )).sort((left, right) => Number(right.id === activeNodeId) - Number(left.id === activeNodeId));
-  $('list-count').textContent = list.length + ' / ' + state.nodes.length + ' 个节点';
+  )).sort((left, right) => (Number(right.id === activeNodeId) - Number(left.id === activeNodeId)) || (Number((state.data.standby_node_ids || []).includes(right.id)) - Number((state.data.standby_node_ids || []).includes(left.id))));
+  $('list-count').textContent = list.length + ' / ' + state.nodes.length + ' 个节点 · 预备 ' + (state.data.standby_node_ids || []).length + '/3';
   const pageSize = 20;
   const pageCount = Math.max(1, Math.ceil(list.length / pageSize));
   if (nodePage > pageCount) nodePage = pageCount;
@@ -196,9 +196,8 @@ function renderRows() {
     if (next) next.onclick = () => { nodePage += 1; renderRows(); };
   }
   $('node-rows').innerHTML = pageList.length ? pageList.map((node) => (
-    '<tr' + (node.id === activeNodeId ? ' class="active-node-row"' : '') + '><td><b>'
+    '<tr' + (node.id === activeNodeId ? ' class="active-node-row"' : ((state.data.standby_node_ids || []).includes(node.id) ? ' class="standby-node-row"' : '')) + '><td><b>'
     + esc(node.country || '未知地区') + '</b><small>' + esc(node.hostname)
-    + (node.id === activeNodeId ? ' · <span class="active-node-badge">当前连接</span>' : '')
     + '</small></td><td><code>' + esc(node.ip)
     + '</code></td><td><span class="type ' + esc(node.ip_type || 'unknown') + '">'
     + (labels[node.ip_type] || labels.unknown) + '<small>'
@@ -210,16 +209,16 @@ function renderRows() {
     + '</span></td><td>'
     + (node.ping > 0 ? Math.round(node.ping) + ' ms' : '—') + '</td><td>'
     + ((node.speed || 0) >= 1e6 ? Math.round(node.speed / 1e6) + ' Mbps' : '—')
-    + '</td><td><button class="button secondary small test-node" data-id="'
+    + '</td><td>' + ((state.data.standby_node_ids || []).includes(node.id) ? '<button class="button secondary small standby-badge" disabled>预备</button> ' : '') + '<button class="button secondary small test-node" data-id="'
     + esc(node.id) + '" ' + (state.testingNodeId ? 'disabled' : '')
     + '>' + (state.testingNodeId === node.id ? '测试中…'
       : state.testResults?.[node.id] === true ? '✓ 可用'
       : state.testResults?.[node.id] === false ? '✗ 不可用' : '测试') + '</button> '
     + '<button class="button primary small connect" data-id="'
-    + esc(node.id) + '" ' + ((!state.data?.platform_supported || state.pendingAction?.type === 'connect'
+    + esc(node.id) + '" ' + ((node.id === activeNodeId || !state.data?.platform_supported || state.pendingAction?.type === 'connect'
       || state.connectionRequest || state.data?.connection_task?.running) ? 'disabled' : '')
     + '>' + (state.pendingAction?.type === 'connect' && state.pendingAction.nodeId === node.id
-      ? '正在连接…' : '连接') + '</button> '
+      ? '正在连接…' : node.id === activeNodeId ? '已连接' : '连接') + '</button> '
     + '<button class="button secondary small fav-node' + ((state.data?.routing?.favorite_node_ids||[]).includes(node.id) ? ' faved' : '') + '" data-id="' + esc(node.id) + '">' + ((state.data?.routing?.favorite_node_ids||[]).includes(node.id) ? '★ 收藏' : '☆ 收藏') + '</button> '
     + '<button class="button secondary small delete-node" data-id="'
     + esc(node.id) + '">删除</button></td></tr>'

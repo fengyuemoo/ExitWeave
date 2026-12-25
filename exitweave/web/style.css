@@ -38,4 +38,7 @@
 
 .node-pager{display:flex;align-items:center;justify-content:center;gap:14px;padding:14px;font-size:13px;color:var(--muted)}
 
-.fav-toggle.faved{color:#f5c542;border-color:#f5c542}
+.fav-toggle.faved{color:#38bdf8;border-color:#38bdf8}
+.standby-badge{color:#38bdf8!important;border-color:#38bdf8!important;font-weight:700;opacity:1!important;cursor:default}
+.standby-node-row{background:#0c2233;box-shadow:inset 3px 0 0 #38bdf8}
+.active-node-row{background:#0d3325!important;box-shadow:inset 3px 0 0 var(--mint)}

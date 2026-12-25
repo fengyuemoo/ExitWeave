@@ -58,6 +58,12 @@ class ExitWeaveManager:
         self._test_results: dict[str, dict[str, Any]] = {}
         self._testing_node_id: str | None = None
         self._egress_probe_at = 0.0
+        self._standby_ids: list[str] = []
+        self._standby_at: dict[str, float] = {}
+        self._standby_failed_at: dict[str, float] = {}
+        self._standby_probing = False
+        self._standby_target = 3
+        self._standby_ttl = 1800.0
         self.routing = self._load_routing()
         self._clear_access_file()
 
@@ -139,6 +145,7 @@ class ExitWeaveManager:
         threading.Thread(target=self.refresh, daemon=True).start()
         threading.Thread(target=self._refresh_loop, daemon=True).start()
         threading.Thread(target=self._tunnel_loop, daemon=True).start()
+        threading.Thread(target=self._standby_loop, daemon=True).start()
 
     def close(self) -> None:
         self._stop.set()
@@ -274,8 +281,8 @@ class ExitWeaveManager:
         # by the client's proxy path; result arrives via snapshot polling.
         node = self._find_node(node_id)
         with self.lock:
-            if self._testing_node_id:
-                return {"node_id": self._testing_node_id, "testing": True}
+            if self._testing_node_id or self._standby_probing:
+                return {"node_id": self._testing_node_id or node_id, "testing": True}
             self._testing_node_id = node_id
         def run() -> None:
             try:
@@ -289,6 +296,61 @@ class ExitWeaveManager:
             self._event(f"测试节点 {node.get('hostname') or node_id}：{result['message']}")
         threading.Thread(target=run, daemon=True).start()
         return {"node_id": node_id, "testing": True}
+
+
+    def _standby_ok(self, node: dict[str, Any]) -> bool:
+        if not node.get('config') or not self._routing_allows(node):
+            return False
+        if self.residential_only and not (node.get('ip_type') == 'residential' and node.get('risk_level') != 'high'):
+            return False
+        if self.exit and str(self.exit.get('node_id')) == str(node.get('id')):
+            return False
+        return True
+
+    def _standby_loop(self) -> None:
+        while not self._stop.wait(20):
+            try:
+                self._maintain_standby()
+            except Exception as exc:
+                self._event(f'预备节点维护失败：{exc}')
+
+    def _maintain_standby(self) -> None:
+        now = time.time()
+        with self.lock:
+            by_id = {str(n.get('id')): n for n in self.nodes}
+            self._standby_ids = [i for i in self._standby_ids
+                                 if i in by_id and self._standby_ok(by_id[i])
+                                 and now - self._standby_at.get(i, 0) < self._standby_ttl]
+            if len(self._standby_ids) >= self._standby_target or self._testing_node_id:
+                return
+            candidates = [dict(n) for n in self.nodes
+                          if str(n.get('id')) not in self._standby_ids
+                          and self._standby_ok(n)
+                          and now - self._standby_failed_at.get(str(n.get('id')), 0) > self._standby_ttl]
+            candidates.sort(key=lambda n: n.get('ping') if isinstance(n.get('ping'), (int, float)) and n.get('ping') else 10**9)
+            self._standby_probing = True
+        try:
+            for candidate in candidates[:10]:
+                if self._stop.is_set() or len(self._standby_ids) >= self._standby_target:
+                    break
+                try:
+                    probe = self.tunnel.probe_node(candidate)
+                    ok = bool(probe.get('ok'))
+                except Exception:
+                    ok = False
+                with self.lock:
+                    cid = str(candidate['id'])
+                    if ok and self._standby_ok(candidate):
+                        if cid not in self._standby_ids:
+                            self._standby_ids.append(cid)
+                        self._standby_at[cid] = time.time()
+                        self._test_results[cid] = {"available": True, "message": "预备节点，隧道与出站均正常"}
+                        self._event(f"预备节点就绪：{candidate.get('hostname') or cid}（{len(self._standby_ids)}/{self._standby_target}）")
+                    else:
+                        self._standby_failed_at[cid] = time.time()
+        finally:
+            with self.lock:
+                self._standby_probing = False
 
     def add_node(self, name: str, country: str, config_text: str) -> dict[str, Any]:
         config_text = (config_text or '').strip()
@@ -564,7 +626,8 @@ class ExitWeaveManager:
                           and n.get('config')
                           and self._routing_allows(n)
                           and (not self.residential_only or (n.get('ip_type') == 'residential' and n.get('risk_level') != 'high'))]
-        candidates.sort(key=lambda n: n.get('ping') if isinstance(n.get('ping'), (int, float)) else 10**9)
+        standby = list(self._standby_ids)
+        candidates.sort(key=lambda n: (0 if str(n.get('id')) in standby else 1, n.get('ping') if isinstance(n.get('ping'), (int, float)) else 10**9))
         for candidate in candidates[:self._fallback_limit]:
             if self._stop.is_set():
                 break
@@ -811,7 +874,7 @@ class ExitWeaveManager:
                 'protocol_status': self.protocols.status(),
                 'connection_task': dict(self._connection_task),
                 'test_results': dict(self._test_results),
-                'testing_node_id': self._testing_node_id, 'routing': dict(self.routing),
+                'testing_node_id': self._testing_node_id, 'standby_node_ids': list(self._standby_ids), 'routing': dict(self.routing),
             }
 
     def _safe_protocol_settings(self) -> dict[str, str]:
