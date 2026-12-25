@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import gzip
 import json
 import secrets
 import socket
@@ -107,7 +108,12 @@ def make_handler(manager: ExitWeaveManager, token: str) -> type[BaseHTTPRequestH
 
         def _json(self, status: int, body: dict[str, Any]) -> None:
             payload = json.dumps(body, ensure_ascii=False).encode("utf-8")
+            gzipped = 'gzip' in self.headers.get('Accept-Encoding', '')
+            if gzipped:
+                payload = gzip.compress(payload)
             self.send_response(status)
+            if gzipped:
+                self.send_header("Content-Encoding", "gzip")
             self.send_header("Content-Type", "application/json; charset=utf-8")
             self.send_header("Content-Length", str(len(payload)))
             self.send_header("Cache-Control", "no-store")
