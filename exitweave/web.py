@@ -207,16 +207,20 @@ def make_handler(manager: ExitWeaveManager, token: str) -> type[BaseHTTPRequestH
                         body.get('domain', ''))}
                 elif path == '/api/protocol/certificate':
                     result = {'ok': True, **manager.request_certificate()}
+                elif path == "/api/slots":
+                    result = {"ok": True, **manager.set_enabled_slots(int(body.get('enabled_slots', 1)))}
                 elif path == "/api/connect":
                     task = manager.queue_connection(str(body.get('node_id', '')),
-                                                    body.get('request_id', secrets.token_hex(16)))
+                                                    body.get('request_id', secrets.token_hex(16)),
+                                                    slot=(int(body['slot']) if body.get('slot') else None))
                     connection_task_id = task['id']
                     result = {'ok': True, 'connection_task': task}
                 elif path == "/api/disconnect":
-                    manager.disconnect()
+                    manager.disconnect(slot=(int(body['slot']) if body.get('slot') else None))
                     result = {"ok": True}
                 elif path == "/api/credentials":
-                    result = {"ok": True, **manager.credentials()}
+                    result = {"ok": True, **manager.credentials(
+                        slot=(int(body['slot']) if body.get('slot') else None))}
                 elif path == "/api/update/apply":
                     expected_commit = body.get("commit")
                     if not isinstance(expected_commit, str):

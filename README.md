@@ -4,7 +4,7 @@ ExitWeave 是一个 Linux VPS 项目。它读取 VPNGate 节点目录，尝试�
 
 ## 当前版本范围
 
-- 单条活动 VPN 隧道。SOCKS5 支持 TCP CONNECT，sing-box 提供 VLESS、VMess、Trojan 的 WebSocket + TLS 入口。
+- 最多 10 个出口槽位并行（面板可设置启用 1-10 个并持久化）。每槽位独立 OpenVPN 隧道（tun0-tun9，route-nopull 不接管主机默认路由）与独立 SOCKS5 端口：槽位1=20000，槽位2-10=21002-21010。sing-box 提供 VLESS（20001）、VMess（20002）、Trojan（20003）的 WebSocket + TLS 入口，同端口多用户、按槽位路由到各自隧道。订阅链接里每已连接槽位一条 VLESS 节点（名称含槽位/国家/IP），指纹浏览器不同窗口可用不同槽位 SOCKS5。槽位断连时看门狗自动用预备出口顶替该槽位（手动断开除外）。
 - SOCKS5 支持 TCP CONNECT，明确拒绝 UDP ASSOCIATE。
 - IP 类型显示为 residential（家宽住宅线索）、mobile（移动宽带）、hosting（机房）或 unknown（未知）。VPNGate 通常不提供家宽标签，第三方风险数据与 ASN 只能提供线索。普通 ISP ASN 被标为中等置信度住宅线索，无法证明具体线路属于家宽。
 - “只允许家宽”仅接受当前分类为 residential 的节点。分类错误可能导致节点漏选或误选。
@@ -27,7 +27,7 @@ ExitWeave 是一个 Linux VPS 项目。它读取 VPNGate 节点目录，尝试�
 
 安装脚本会将面板绑定到 `*:8787`，并在部署结束时显示管理地址和随机管理令牌。请先在 VPS 服务商的防火墙、安全组或网络访问控制中允许 TCP `8787` 入站，来源建议限制为你当前的公网 IP（IPv4 使用 `你的公网IP/32`），避免向所有地址开放。之后在浏览器打开安装脚本输出的地址并输入令牌。
 
-要使用 SOCKS5，在面板“设置 → 远程代理”打开远程访问，填写 VPS 公网 IP 或域名并保存。来源 IP 限制默认关闭，可在高级设置打开。保存后当前隧道会断开，需要重新连接节点。还需在 VPS 服务商防火墙允许 TCP 20000。建议把防火墙来源限制为你自己的公网 IP。面板不会替你修改 Lightsail 防火墙。
+要使用 SOCKS5，在面板“设置 → 远程代理”打开远程访问，填写 VPS 公网 IP 或域名并保存。来源 IP 限制默认关闭，可在高级设置打开。保存后当前隧道会断开，需要重新连接节点。还需在 VPS 服务商防火墙允许对应 SOCKS5 TCP 端口（槽位1=20000，槽位2-10=21002-21010）。建议把防火墙来源限制为你自己的公网 IP。面板不会替你修改 Lightsail 防火墙。
 
 SOCKS5 用户名和密码会在面板中生成并显示。SOCKS5 本身不加密认证信息和代理数据，请仅在可信网络使用。不要把完整连接地址发给他人。
 
@@ -88,7 +88,7 @@ SOCKS5 用户名和密码会在面板中生成并显示。SOCKS5 本身不加密
 
 ## 重要网络安全提示
 
-当前隧道配置允许 VPNGate/OpenVPN 推送路由，从而把 VPS 主机默认出口切换到 VPN。每次点击连接前，ExitWeave 会重新读取当前 IPv4 出口网卡、地址、网段和网关，并建立源地址策略路由，让使用该 IPv4 地址的 VPS 管理流量继续走原网络。路由验证失败时会取消 VPN 连接。它适用于常见的单 IPv4 出口 Ubuntu/Debian VPS，可以适应网卡名、私网地址、网段或网关变化，不要求手工把这些值写入项目配置。
+隧道使用 route-nopull，不接管 VPS 主机默认路由；代理流量按槽位绑定 tun 设备出站。每次点击连接前，ExitWeave 会重新读取当前 IPv4 出口网卡、地址、网段和网关，并建立源地址策略路由，让使用该 IPv4 地址的 VPS 管理流量继续走原网络。路由验证失败时会取消 VPN 连接。它适用于常见的单 IPv4 出口 Ubuntu/Debian VPS，可以适应网卡名、私网地址、网段或网关变化，不要求手工把这些值写入项目配置。
 
 这项管理路由保护不能保证 VPN 节点自身可用，也不等于完整的网络隔离或 kill switch。VPS 上其他服务如果通过不同源地址发起流量，仍可能跟随 VPN 路由。当前保护只处理 IPv4 单出口场景，不接管 IPv6、多出口策略路由或用户自定义策略。连接前应断开其他 VPN，并保留 VPS 控制台等带外恢复入口。路由表 18787 和规则优先级 100 由该功能保留，如果系统已有冲突规则，连接会停止并显示错误。
 
@@ -100,7 +100,7 @@ SOCKS5 用户名和密码会在面板中生成并显示。SOCKS5 本身不加密
 
     exitweave/config.py       环境变量与路径
     exitweave/nodes.py        VPNGate CSV、IP 类型线索、缓存
-    exitweave/tunnel.py       单条 OpenVPN 隧道生命周期
+    exitweave/tunnel.py       每槽位 OpenVPN 隧道生命周期
     exitweave/socks.py        认证 SOCKS5 TCP CONNECT
     exitweave/manager.py      状态与出口协调
     exitweave/web.py          标准库 HTTP API
@@ -122,7 +122,7 @@ SOCKS5 用户名和密码会在面板中生成并显示。SOCKS5 本身不加密
 
 忘记面板地址或管理令牌时，在 VPS 终端运行 sudo exitweave-info。这个命令会读取 /etc/exitweave/exitweave.env。如果当前 VPN 节点已连接，它还会显示当前 SOCKS5 地址、用户名和密码。断开节点或重启服务后，旧的 SOCKS5 凭据会失效。
 
-SOCKS5 和 sing-box 的代理出站会绑定到 tun0，并限制 SOCKS5 目标为 IPv4，以避免代理流量绕过 VPN 或从 VPS 原生 IPv6 出口泄漏。
+SOCKS5 和 sing-box 的代理出站会按槽位绑定到 tun0-tun9，并限制 SOCKS5 目标为 IPv4，以避免代理流量绕过 VPN 或从 VPS 原生 IPv6 出口泄漏。
 
 OpenVPN 自动重连可能关闭并重建同名 tun0。ExitWeave 会将重连期间的隧道标记为连接中，保留活动协议凭据，并在新一轮握手完成后由后台恢复 sing-box，不需要保持面板打开。恢复会中断已有协议连接，客户端需重连。协议启动失败会在事件日志中提示，并间隔至少 5 秒重试。普通 TLS 密钥更新不会触发该恢复流程。
 

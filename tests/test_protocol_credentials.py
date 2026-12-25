@@ -27,7 +27,7 @@ class ProtocolCredentialTests(unittest.TestCase):
         self.manager.protocols.status = lambda: {
             'available': bool(self.manager.protocols._credentials),
             'domain': 'proxy.example.com', 'error': ''}
-        def start(domain, credentials):
+        def start(domain, credentials, slots=None):
             self.manager.protocols._domain = domain
             self.manager.protocols._credentials = dict(credentials)
             return ''

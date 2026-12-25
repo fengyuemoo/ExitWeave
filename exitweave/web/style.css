@@ -42,3 +42,11 @@
 .standby-badge{color:#38bdf8!important;border-color:#38bdf8!important;font-weight:700;opacity:1!important;cursor:default}
 .standby-node-row{background:#0c2233;box-shadow:inset 3px 0 0 #38bdf8}
 .active-node-row{background:#0d3325!important;box-shadow:inset 3px 0 0 var(--mint)}
+
+.slot-cards{display:grid;grid-template-columns:repeat(auto-fill,minmax(210px,1fr));gap:10px;margin-top:14px}
+.slot-card{background:#0c1316;border:1px solid #1e2b30;border-radius:10px;padding:12px;font-size:12px}
+.slot-card.connected{border-color:#2c6b52;background:#0d241c;box-shadow:inset 3px 0 0 var(--mint)}
+.slot-card b{display:block;font-size:13px;margin:4px 0}
+.slot-card small{display:block;color:var(--muted);margin-top:3px;overflow-wrap:anywhere}
+.slot-card .button{margin-top:9px}
+.protocol-slot h4{margin:12px 0 2px;font-size:12px;color:var(--mint)}

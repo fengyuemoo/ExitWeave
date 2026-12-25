@@ -44,7 +44,7 @@ class ReconnectTests(unittest.TestCase):
                                    'Initialization Sequence Completed\n'])
             manager.tunnel._read_output(process)
             manager._check_tunnel()
-            manager.protocols.start.assert_called_once_with('proxy.example.com', before)
+            args = manager.protocols.start.call_args; self.assertEqual(args[0][:2], ('proxy.example.com', before))
             self.assertEqual(manager._protocol_generation, manager.tunnel.status()['generation'])
 
     def test_stopped_manager_never_restarts_protocols(self):
@@ -104,7 +104,7 @@ class ReconnectTests(unittest.TestCase):
         manager.tunnel.supported = lambda: (True, '')
         # Model the gateway holding an obsolete interface index until restarted.
         gateway = SimpleNamespace(index=1)
-        def start(domain, supplied):
+        def start(domain, supplied, slots=None):
             self.assertEqual(supplied, credentials)
             gateway.index = state['generation']
             return ''

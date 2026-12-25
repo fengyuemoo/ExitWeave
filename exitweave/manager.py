@@ -1,4 +1,9 @@
-"""ExitWeave 状态协调器，MVP 仅维护一个活动出口。"""
+"""ExitWeave 状态协调器：最多 10 个出口槽位并行。
+
+每槽位独立 OpenVPN 隧道（tun 设备）+ 独立 SOCKS5 端口；协议网关为单个
+sing-box，槽位 1 沿用 20000/20001-20003，其余槽位 SOCKS5 用 21002-21010，
+VLESS/VMess/Trojan 同端口多用户、按 auth_user 路由到各槽位 tun。
+"""
 
 from __future__ import annotations
 
@@ -16,7 +21,22 @@ from .socks import Socks5Server
 from .proxy_settings import ProxySettings
 from .tunnel import TunnelManager
 from .update import UpdateManager
-from .protocols import ProtocolGateway
+from .protocols import ProtocolGateway, subscription_from_links
+
+
+
+class _Slot:
+    """One exit slot: its own tunnel, SOCKS5 listener and exit record."""
+    def __init__(self, index: int) -> None:
+        self.index = index
+        self.interface = config.slot_interface(index)
+        self.socks_port = config.slot_socks_port(index)
+        self.tunnel = TunnelManager(self.interface)
+        self.socks: Socks5Server | None = None
+        self.exit: dict[str, Any] | None = None
+        self.egress_failures = 0
+        self.egress_probe_at = 0.0
+        self.protocol_generation: int | None = None
 
 
 class ExitWeaveManager:
@@ -24,7 +44,8 @@ class ExitWeaveManager:
         self.lock = threading.RLock()
         self._connection_lock = threading.RLock()
         self.proxy_settings = ProxySettings(config.DATA_DIR / 'proxy-settings.json')
-        self.tunnel = TunnelManager()
+        self.slots = [_Slot(i) for i in range(1, config.MAX_SLOTS + 1)]
+        self.enabled_slots = self._load_enabled_slots()
         self._deleted_node_ids = nodes.load_deleted_node_ids()
         self.nodes: list[dict[str, Any]] = [n for n in nodes.load_node_pool() if n.get('id') not in self._deleted_node_ids]
         self.residential_only = config.RESIDENTIAL_ONLY
@@ -32,41 +53,140 @@ class ExitWeaveManager:
         self.last_refresh: float | None = None
         self.source = ""
         self.error = ""
-        self.socks: Socks5Server | None = None
-        self.exit: dict[str, Any] | None = None
         self.events: list[dict[str, str]] = []
         self.updater = UpdateManager()
         self.protocols = ProtocolGateway()
         self.subscription_server: Any = None
         self._stop = threading.Event()
         self._classifier: threading.Thread | None = None
-        self._protocol_generation: int | None = None
         self._protocol_retry_at = 0.0
-        # Protocol/SOCKS identity persists across switches, disconnects and
-        # restarts so client configs (v2rayN etc.) keep working.
-        self._retained_protocol_credentials: dict[str, str] | None = None
+        # Per-slot protocol/SOCKS identity persists across switches,
+        # disconnects and restarts so client configs keep working.
+        self._slot_credentials: dict[int, dict[str, str]] = {}
         self._load_persistent_credentials()
         self._connection_task: dict[str, Any] = {'state': 'idle', 'running': False}
         self._connection_requests: dict[str, dict[str, Any]] = {}
+        self._connection_queue: list[dict[str, Any]] = []
         self._connection_worker: threading.Thread | None = None
         self._restore_delay = 2.0
         self._restore_attempts = 3
         self._fallback_limit = 5
         self._egress_probe_interval = 15.0
         self._egress_fail_threshold = 2
-        self._egress_failures = 0
         self._test_results: dict[str, dict[str, Any]] = {}
         self._testing_node_id: str | None = None
-        self._egress_probe_at = 0.0
         self._standby_ids: list[str] = []
         self._standby_at: dict[str, float] = {}
         self._standby_failed_at: dict[str, float] = {}
         self._standby_probing = False
-        self._standby_target = 3
+        self._standby_target = min(config.MAX_SLOTS, max(3, self.enabled_slots))
         self._standby_ttl = 1800.0
         self._load_standby()
         self.routing = self._load_routing()
         self._clear_access_file()
+
+
+    # --- slot accessors; slot 1 aliases keep the legacy single-exit API ---
+    def _slot(self, index: int | None = None) -> _Slot:
+        index = 1 if index is None else int(index)
+        if not 1 <= index <= config.MAX_SLOTS:
+            raise ValueError(f'槽位必须为 1-{config.MAX_SLOTS}')
+        return self.slots[index - 1]
+
+    @property
+    def tunnel(self) -> TunnelManager:
+        return self.slots[0].tunnel
+
+    @tunnel.setter
+    def tunnel(self, value: TunnelManager) -> None:
+        self.slots[0].tunnel = value
+
+    @property
+    def exit(self) -> dict[str, Any] | None:
+        return self.slots[0].exit
+
+    @exit.setter
+    def exit(self, value: dict[str, Any] | None) -> None:
+        self.slots[0].exit = value
+
+    @property
+    def socks(self) -> Socks5Server | None:
+        return self.slots[0].socks
+
+    @socks.setter
+    def socks(self, value: Socks5Server | None) -> None:
+        self.slots[0].socks = value
+
+    @property
+    def _protocol_generation(self) -> int | None:
+        return self.slots[0].protocol_generation
+
+    @_protocol_generation.setter
+    def _protocol_generation(self, value: int | None) -> None:
+        self.slots[0].protocol_generation = value
+
+    @property
+    def _retained_protocol_credentials(self) -> dict[str, str] | None:
+        return self._slot_credentials.get(1)
+
+    @_retained_protocol_credentials.setter
+    def _retained_protocol_credentials(self, value: dict[str, str] | None) -> None:
+        if value:
+            self._slot_credentials[1] = dict(value)
+        else:
+            self._slot_credentials.pop(1, None)
+
+    def _connected_slots(self) -> list[_Slot]:
+        return [s for s in self.slots[:self.enabled_slots] if s.exit]
+
+    def _first_exit(self) -> dict[str, Any] | None:
+        connected = self._connected_slots()
+        return connected[0].exit if connected else None
+
+    def _resolve_slot(self, slot: int | None) -> _Slot:
+        if slot is not None:
+            chosen = self._slot(slot)
+            if chosen.index > self.enabled_slots:
+                raise ValueError(f'槽位 {chosen.index} 未启用，请先在面板增加启用槽位数')
+            return chosen
+        for candidate in self.slots[:self.enabled_slots]:
+            if not candidate.exit:
+                return candidate
+        return self.slots[0]
+
+    # --- enabled slot count (persisted) ---
+    def _slots_file(self):
+        return config.DATA_DIR / 'slots.json'
+
+    def _load_enabled_slots(self) -> int:
+        try:
+            value = int(json.loads(self._slots_file().read_text(encoding='utf-8')).get('enabled_slots', 1))
+        except Exception:
+            value = 1
+        return max(1, min(config.MAX_SLOTS, value))
+
+    def set_enabled_slots(self, count: int) -> dict[str, Any]:
+        count = int(count)
+        if not 1 <= count <= config.MAX_SLOTS:
+            raise ValueError(f'启用槽位数必须为 1-{config.MAX_SLOTS}')
+        with self._connection_lock:
+            for slot in self.slots[count:]:
+                if slot.exit:
+                    self._disconnect_slot(slot)
+            with self.lock:
+                self.enabled_slots = count
+                self._standby_target = min(config.MAX_SLOTS, max(3, count))
+                try:
+                    config.DATA_DIR.mkdir(parents=True, exist_ok=True)
+                    tmp = self._slots_file().with_suffix('.tmp')
+                    tmp.write_text(json.dumps({'enabled_slots': count}), encoding='utf-8')
+                    tmp.replace(self._slots_file())
+                except OSError:
+                    pass
+            self._event(f'启用槽位数已设为 {count}')
+            if self._connected_slots():
+                self._start_protocols_safely()
+            return {'enabled_slots': count, 'max_slots': config.MAX_SLOTS}
 
     @property
     def _access_file(self):
@@ -76,28 +196,64 @@ class ExitWeaveManager:
     def _credentials_file(self):
         return config.DATA_DIR / 'protocol-credentials.json'
 
+    _CREDENTIAL_KEYS = ('vless_uuid', 'vmess_uuid', 'trojan_password',
+                        'subscription_token', 'socks_username', 'socks_password')
+
     def _load_persistent_credentials(self) -> None:
         try:
             data = json.loads(self._credentials_file.read_text(encoding='utf-8'))
-            keys = ('vless_uuid', 'vmess_uuid', 'trojan_password',
-                    'subscription_token', 'socks_username', 'socks_password')
-            if all(data.get(key) for key in keys):
-                self._retained_protocol_credentials = {key: data[key] for key in keys}
         except (OSError, ValueError):
-            pass
+            return
+        # Legacy file: top-level keys are slot 1. New file adds "slots".
+        if all(data.get(key) for key in self._CREDENTIAL_KEYS):
+            self._slot_credentials[1] = {key: data[key] for key in self._CREDENTIAL_KEYS}
+        for raw_index, entry in (data.get('slots') or {}).items():
+            try:
+                index = int(raw_index)
+            except (TypeError, ValueError):
+                continue
+            if 1 <= index <= config.MAX_SLOTS and isinstance(entry, dict) and \
+                    all(entry.get(key) for key in self._CREDENTIAL_KEYS):
+                self._slot_credentials[index] = {key: entry[key] for key in self._CREDENTIAL_KEYS}
 
     def _save_persistent_credentials(self) -> None:
-        if not self._retained_protocol_credentials:
+        if not self._slot_credentials:
             return
+        payload: dict[str, Any] = {'slots': {str(i): dict(c) for i, c in
+                                             sorted(self._slot_credentials.items())}}
+        if 1 in self._slot_credentials:
+            payload.update(self._slot_credentials[1])  # legacy top-level = slot 1
         try:
             self._credentials_file.parent.mkdir(parents=True, exist_ok=True)
             temporary = self._credentials_file.with_suffix('.tmp')
-            temporary.write_text(
-                json.dumps(self._retained_protocol_credentials) + '\n', encoding='utf-8')
+            temporary.write_text(json.dumps(payload) + '\n', encoding='utf-8')
             os.chmod(temporary, 0o600)
             os.replace(temporary, self._credentials_file)
         except OSError:
             pass
+
+    def _ensure_slot_credentials(self, slot: _Slot) -> dict[str, str]:
+        if slot.exit and all(slot.exit.get(k) for k in
+                             ('vless_uuid', 'vmess_uuid', 'trojan_password', 'subscription_token')):
+            credentials = {k: slot.exit[k] for k in
+                           ('vless_uuid', 'vmess_uuid', 'trojan_password', 'subscription_token')}
+            credentials['socks_username'] = slot.exit.get('username') or 'ew-slot'
+            credentials['socks_password'] = slot.exit.get('password') or secrets.token_urlsafe(18)
+            self._slot_credentials[slot.index] = credentials
+            self._save_persistent_credentials()
+            return credentials
+        retained = self._slot_credentials.get(slot.index)
+        if retained:
+            return retained
+        credentials = {**self.protocols.new_credentials(),
+                       'socks_username': "ew" + secrets.token_urlsafe(6).replace("-", "a").replace("_", "b")[:8],
+                       'socks_password': secrets.token_urlsafe(18)}
+        # One subscription token for the whole panel (slot 1's).
+        if 1 in self._slot_credentials:
+            credentials['subscription_token'] = self._slot_credentials[1]['subscription_token']
+        self._slot_credentials[slot.index] = credentials
+        self._save_persistent_credentials()
+        return credentials
 
     def _clear_access_file(self) -> None:
         try:
@@ -105,31 +261,39 @@ class ExitWeaveManager:
         except OSError:
             pass
 
-    def _write_access_file(self, exit_data: dict[str, Any]) -> None:
-        payload = {
-            'proxy_host': exit_data.get('proxy_host', '127.0.0.1'),
-            'proxy_port': exit_data.get('port'),
-            'username': exit_data.get('username'),
-            'password': exit_data.get('password'),
-            'vless_uuid': exit_data.get('vless_uuid'),
-            'vmess_uuid': exit_data.get('vmess_uuid'),
-            'trojan_password': exit_data.get('trojan_password'),
-            'subscription_token': exit_data.get('subscription_token'),
-            'domain': self.protocols.status().get('domain', ''),
-        }
-        protocol = self.protocols.status()
-        if protocol.get('available') and payload['domain']:
-            socks = {
-                'remote_enabled': bool(exit_data.get('remote_enabled')),
-                'username': exit_data.get('username', ''),
-                'password': exit_data.get('password', ''),
-                'port': str(exit_data.get('port', '')),
+    def _write_access_file(self, exit_data: dict[str, Any] | None = None) -> None:
+        connected = self._connected_slots()
+        if not connected:
+            self._clear_access_file()
+            return
+        domain = self.protocols.status().get('domain', '')
+        slot_payloads = []
+        for slot in connected:
+            data = slot.exit or {}
+            entry = {
+                'slot': slot.index, 'interface': slot.interface,
+                'proxy_host': data.get('proxy_host', '127.0.0.1'),
+                'proxy_port': data.get('port'),
+                'username': data.get('username'), 'password': data.get('password'),
+                'vless_uuid': data.get('vless_uuid'), 'vmess_uuid': data.get('vmess_uuid'),
+                'trojan_password': data.get('trojan_password'),
+                'subscription_token': data.get('subscription_token'), 'domain': domain,
             }
-            payload['protocol_links'] = self.protocols.links(str(payload['domain']), socks, self._node_label(exit_data))
+            if self.protocols.status().get('available') and domain:
+                socks = {'remote_enabled': bool(data.get('remote_enabled')),
+                         'username': data.get('username', ''),
+                         'password': data.get('password', ''),
+                         'port': str(data.get('port', ''))}
+                entry['protocol_links'] = self.protocols.links(
+                    domain, socks, self._node_label(data),
+                    credentials=self._slot_credentials.get(slot.index))
+            slot_payloads.append(entry)
+        first = slot_payloads[0]
+        payload = {**first, 'slots': slot_payloads}
+        if domain:
             payload['subscription_url'] = (
-                f"https://{payload['domain']}:{config.SUBSCRIPTION_PORT}/sub/"
-                f"{exit_data.get('subscription_token', '')}"
-            )
+                f"https://{domain}:{config.SUBSCRIPTION_PORT}/sub/"
+                f"{first.get('subscription_token', '')}")
         self._access_file.parent.mkdir(parents=True, exist_ok=True)
         temporary = self._access_file.with_suffix('.tmp')
         temporary.write_text(json.dumps(payload, ensure_ascii=False) + '\n', encoding='utf-8')
@@ -168,68 +332,70 @@ class ExitWeaveManager:
 
     def _check_tunnel(self) -> None:
         # Serialize with manual connect/disconnect and configuration changes.
-        # No snapshot request is required to recover an unattended gateway.
         with self._connection_lock:
             if self._stop.is_set():
                 return
-            with self.lock:
-                if not self.exit:
+            for slot in list(self.slots[:self.enabled_slots]):
+                if self._stop.is_set():
                     return
-                current = self.tunnel.status()
-                if current['status'] == 'down':
-                    self._disconnect(preserve_credentials=True)
-                    return
-                self.exit['status'] = current['status']
-                if current['status'] != 'up':
-                    return
-            # OpenVPN process can stay alive while the tunnel silently stops
-            # forwarding (clients then see 503). Probe egress periodically
-            # and reconnect when it is dead.
-            if time.monotonic() >= self._egress_probe_at:
-                self._egress_probe_at = time.monotonic() + self._egress_probe_interval
-                if self.tunnel.egress_ok():
-                    self._egress_failures = 0
-                else:
-                    self._egress_failures += 1
-                    self._event(f'隧道出站探测失败（{self._egress_failures}/{self._egress_fail_threshold}）')
-                    if self._egress_failures >= self._egress_fail_threshold:
-                        self._egress_failures = 0
-                        node = self.tunnel.active_node()
-                        if node:
-                            self._event('隧道出站已无响应，正在自动重连出口')
-                            restored, note = self._restore_exit(node, '')
-                            self._event('自动重连结果' + note)
-                        return
-            with self.lock:
-                if not self.exit:
-                    return
-                current = self.tunnel.status()
-                if current['status'] != 'up':
-                    return
-                generation = current.get('generation', 0)
-                if generation == self._protocol_generation:
-                    return
-                if time.monotonic() < self._protocol_retry_at:
-                    return
-                credentials = {key: self.exit[key] for key in (
-                    'vless_uuid', 'vmess_uuid', 'trojan_password', 'subscription_token'
-                )}
-            # A deployment with only SOCKS5 intentionally has no protocol
-            # domain. Do not try to start optional gateways every five seconds.
-            if not self._safe_protocol_settings().get('domain'):
+                self._check_slot(slot)
+
+    def _check_slot(self, slot: _Slot) -> None:
+        with self.lock:
+            if not slot.exit:
                 return
-            self._event('检测到 OpenVPN 重连完成，正在恢复协议服务（保留原凭据）')
-            error = self._start_protocol_safely(credentials)
-            self._protocol_retry_at = time.monotonic() + 5
-            if not error:
-                self._protocol_generation = generation
-            with self.lock:
-                self.exit['protocol_error'] = error
-                self._write_access_file(self.exit)
-            if error:
-                self._event(f'协议服务恢复失败，将重试：{error}')
+            current = slot.tunnel.status()
+            if current['status'] == 'down':
+                node = slot.tunnel.active_node()
+                self._disconnect_slot(slot)
+                if node and not self._stop.is_set():
+                    self._event(f'槽位 {slot.index} 隧道已断开，正在自动用预备出口顶替')
+                    restored, note = self._restore_exit(slot, node, '')
+                    self._event(f'槽位 {slot.index} 自动顶替结果' + note)
+                return
+            slot.exit['status'] = current['status']
+            if current['status'] != 'up':
+                return
+        # OpenVPN can stay alive while forwarding silently dies (503).
+        if time.monotonic() >= slot.egress_probe_at:
+            slot.egress_probe_at = time.monotonic() + self._egress_probe_interval
+            if slot.tunnel.egress_ok():
+                slot.egress_failures = 0
             else:
-                self._event('协议服务已在重连后的隧道上恢复，原协议配置和订阅令牌保持不变')
+                slot.egress_failures += 1
+                self._event(f'槽位 {slot.index} 隧道出站探测失败（{slot.egress_failures}/{self._egress_fail_threshold}）')
+                if slot.egress_failures >= self._egress_fail_threshold:
+                    slot.egress_failures = 0
+                    node = slot.tunnel.active_node()
+                    if node:
+                        self._event(f'槽位 {slot.index} 出站已无响应，正在自动重连/顶替')
+                        restored, note = self._restore_exit(slot, node, '')
+                        self._event(f'槽位 {slot.index} 自动重连结果' + note)
+                    return
+        with self.lock:
+            if not slot.exit:
+                return
+            current = slot.tunnel.status()
+            if current['status'] != 'up':
+                return
+            generation = current.get('generation', 0)
+            if generation == slot.protocol_generation:
+                return
+            if time.monotonic() < self._protocol_retry_at:
+                return
+        if not self._safe_protocol_settings().get('domain'):
+            return
+        self._event(f'检测到槽位 {slot.index} OpenVPN 重连完成，正在恢复协议服务（保留原凭据）')
+        error = self._start_protocols_safely()
+        self._protocol_retry_at = time.monotonic() + 5
+        if not error:
+            slot.protocol_generation = generation
+        with self.lock:
+            if slot.exit:
+                slot.exit['protocol_error'] = error
+            self._write_access_file()
+        self._event('协议服务恢复失败，将重试：' + error if error else
+                    '协议服务已恢复，原协议配置和订阅令牌保持不变')
 
     def refresh(self) -> None:
         with self.lock:
@@ -306,7 +472,7 @@ class ExitWeaveManager:
     def _load_standby(self) -> None:
         try:
             data = json.loads(self._standby_file().read_text(encoding='utf-8'))
-            self._standby_ids = [str(i) for i in data.get('ids', [])][:self._standby_target]
+            self._standby_ids = [str(i) for i in data.get('ids', [])][:config.MAX_SLOTS]
             self._standby_at = {str(k): float(v) for k, v in data.get('at', {}).items()}
         except Exception:
             pass
@@ -325,7 +491,7 @@ class ExitWeaveManager:
             return False
         if self.residential_only and not (node.get('ip_type') == 'residential' and node.get('risk_level') != 'high'):
             return False
-        if self.exit and str(self.exit.get('node_id')) == str(node.get('id')):
+        if any(s.exit and str(s.exit.get('node_id')) == str(node.get('id')) for s in self.slots):
             return False
         return True
 
@@ -463,7 +629,7 @@ class ExitWeaveManager:
 
     def delete_node(self, node_id: str) -> dict[str, Any]:
         with self.lock:
-            if self.exit and self.exit.get('node_id') == node_id:
+            if any(s.exit and s.exit.get('node_id') == node_id for s in self.slots):
                 raise ValueError('当前连接的节点不能删除，请先断开或切换')
             before = len(self.nodes)
             self.nodes = [n for n in self.nodes if n.get('id') != node_id]
@@ -479,75 +645,93 @@ class ExitWeaveManager:
         nodes.enrich_ip_info([node])
         return node
 
-    def connect(self, node_id: str) -> dict[str, Any]:
+    def connect(self, node_id: str, slot: int | None = None) -> dict[str, Any]:
         with self._connection_lock:
-            return self._connect(node_id)
+            return self._connect(node_id, slot=self._resolve_slot(slot))
 
-    def queue_connection(self, node_id: str, request_id: str) -> dict[str, Any]:
+    def queue_connection(self, node_id: str, request_id: str,
+                         slot: int | None = None) -> dict[str, Any]:
         if not isinstance(request_id, str) or not 1 <= len(request_id) <= 128:
             raise ValueError('连接请求编号必须为 1 到 128 个字符')
         with self.lock:
             previous = self._connection_requests.get(request_id)
             if previous:
-                if previous['node_id'] != node_id:
+                if previous['node_id'] != node_id or (slot is not None and previous.get('slot') != slot):
                     raise ValueError('连接请求编号已用于其他节点')
                 return dict(previous)
             if self._stop.is_set():
                 raise ValueError('服务正在停止')
-            if self._connection_task['running']:
-                raise ValueError('正在切换出口，请等待当前任务完成')
             node = self._find_node(node_id)
             if not self._routing_allows(node):
                 raise ValueError('当前路由模式不允许连接该节点')
-            task = {'id': request_id, 'node_id': node_id, 'state': 'queued',
-                    'running': True, 'restored': False, 'message': '连接任务已接收'}
+            if slot is not None:
+                chosen = self._resolve_slot(slot)
+            else:
+                targeted = {t.get('slot') for t in self._connection_requests.values()
+                            if t.get('running')}
+                chosen = next((s for s in self.slots[:self.enabled_slots]
+                               if not s.exit and s.index not in targeted), self.slots[0])
+            task = {'id': request_id, 'node_id': node_id, 'slot': chosen.index,
+                    'state': 'queued', 'running': True, 'restored': False,
+                    'message': f'连接任务已接收（槽位 {chosen.index}）'}
             self._connection_task = task
             self._connection_requests[request_id] = task
+            self._connection_queue.append(task)
             while len(self._connection_requests) > 64:
                 del self._connection_requests[next(iter(self._connection_requests))]
-            self._event(f'连接任务 {request_id} 已接收，目标 {node_id}')
+            self._event(f'连接任务 {request_id} 已接收，槽位 {chosen.index}，目标 {node_id}')
             return dict(task)
 
     def start_connection(self, request_id: str) -> None:
         # Called after the HTTP response is flushed, including a lost response.
-        # The worker is independent of the browser connection's lifetime.
+        # Tasks run sequentially; each targets its own slot.
         with self.lock:
-            task = self._connection_task
-            if task.get('id') != request_id or task['state'] != 'queued':
+            if self._connection_worker and self._connection_worker.is_alive():
                 return
-            task.update(state='connecting', message='正在连接新出口，网络可能暂时中断')
             self._connection_worker = threading.Thread(
-                target=self._run_connection, args=(task,), daemon=True)
+                target=self._connection_loop, daemon=True)
             self._connection_worker.start()
 
+    def _connection_loop(self) -> None:
+        while True:
+            with self.lock:
+                task = next((t for t in self._connection_queue if t['state'] == 'queued'), None)
+                if task is None:
+                    self._connection_queue = [t for t in self._connection_queue if t['running']]
+                    return
+                task.update(state='connecting', message='正在连接新出口，网络可能暂时中断')
+                self._connection_task = task
+            self._run_connection(task)
+
     def _run_connection(self, task: dict[str, Any]) -> None:
+        slot = self._slot(task.get('slot', 1))
         with self._connection_lock:
             with self.lock:
                 if self._stop.is_set() or not task['running']:
                     task.update(state='cancelled', running=False, message='连接任务已取消')
                     return
-                previous_node = self.tunnel.active_node() if self.exit else None
+                previous_node = slot.tunnel.active_node() if slot.exit else None
             try:
-                self._connect(task['node_id'])
+                self._connect(task['node_id'], slot=slot)
             except Exception as exc:
-                message = f'连接新出口失败：{exc}'
+                message = f'槽位 {slot.index} 连接新出口失败：{exc}'
                 restored = False
                 with self.lock:
-                    previous_still_active = bool(previous_node and self.exit and
-                                                 self.exit.get('node_id') == previous_node['id'])
+                    previous_still_active = bool(previous_node and slot.exit and
+                                                 slot.exit.get('node_id') == previous_node['id'])
                 if previous_node and not previous_still_active and not self._stop.is_set():
                     with self.lock:
                         task.update(state='restoring', message=message + '，正在恢复原出口')
                     self._event(task['message'])
-                    restored, restore_note = self._restore_exit(previous_node, task['node_id'])
+                    restored, restore_note = self._restore_exit(slot, previous_node, task['node_id'])
                     message += restore_note
                 with self.lock:
                     task.update(state='failed', running=False, restored=restored, message=message)
                 self._event(message)
             else:
-                message = '出口连接完成，原协议凭据和订阅令牌保持不变'
-                if self.exit and self.exit.get('protocol_error'):
-                    message = '隧道已连接，但协议服务尚未就绪：' + self.exit['protocol_error']
+                message = f'槽位 {slot.index} 出口连接完成，原协议凭据和订阅令牌保持不变'
+                if slot.exit and slot.exit.get('protocol_error'):
+                    message = '隧道已连接，但协议服务尚未就绪：' + slot.exit['protocol_error']
                 with self.lock:
                     task.update(state='succeeded', running=False, message=message)
                 self._event(message)
@@ -598,25 +782,28 @@ class ExitWeaveManager:
             raise ValueError('无效的路由模式')
         if mode == 'fixed_region' and not force_country:
             raise ValueError('请选择要锁定的国家')
-        if mode == 'fixed_ip' and not (self.exit and self.exit.get('node_id')):
+        first = self._first_exit()
+        if mode == 'fixed_ip' and not (first and first.get('node_id')):
             raise ValueError('启用固定 IP 前，请先连接一个要锁定的节点')
         with self.lock:
             self.routing['mode'] = mode
             self.routing['ip_type'] = ip_type if ip_type in ('all','residential','hosting') else 'all'
             self.routing['force_country'] = force_country if mode == 'fixed_region' else ''
             if mode == 'fixed_ip':
-                self.routing['fixed_node_id'] = str(self.exit['node_id'])
+                self.routing['fixed_node_id'] = str(first['node_id'])
             self._save_routing()
-            active = dict(self.exit) if self.exit else None
         self._event(f'路由模式已更新：{mode}')
-        if active:
-            try:
-                node = self._find_node(str(active['node_id']))
-            except Exception:
-                node = active
-            if not self._routing_allows(node):
-                self.disconnect()
-                self._event('当前出口不符合新路由规则，已断开')
+        with self._connection_lock:
+            for slot in list(self.slots[:self.enabled_slots]):
+                if not slot.exit:
+                    continue
+                try:
+                    node = self._find_node(str(slot.exit['node_id']))
+                except Exception:
+                    node = slot.exit
+                if not self._routing_allows(node):
+                    self._disconnect_slot(slot)
+                    self._event(f'槽位 {slot.index} 出口不符合新路由规则，已断开')
         return dict(self.routing)
 
     def toggle_favorite(self, node_id: str) -> dict[str, Any]:
@@ -629,32 +816,31 @@ class ExitWeaveManager:
             self._save_routing()
             return {'favorite_node_ids': list(favs)}
 
-    def _restore_exit(self, previous_node: dict[str, Any], failed_node_id: str) -> tuple[bool, str]:
-        """Retry the previous exit, then fall back to other nodes.
-
-        A single AUTH_FAILED on restore used to leave the VPS with no exit
-        and the protocol gateway stopped, which clients see as 503.
-        """
+    def _restore_exit(self, slot: _Slot, previous_node: dict[str, Any],
+                      failed_node_id: str) -> tuple[bool, str]:
+        """Retry the slot's previous exit, then fall back (standby first)."""
         last_error: Exception | None = None
         for attempt in range(1, self._restore_attempts + 1):
             if self._stop.is_set():
                 break
             try:
-                self._connect(str(previous_node['id']), node=previous_node)
+                self._connect(str(previous_node['id']), node=previous_node, slot=slot)
                 note = '；已重新连接原出口'
                 if attempt > 1:
                     note += f'（第 {attempt} 次尝试）'
-                if self.exit and self.exit.get('protocol_error'):
-                    note += '，但协议服务尚未就绪：' + self.exit['protocol_error']
+                if slot.exit and slot.exit.get('protocol_error'):
+                    note += '，但协议服务尚未就绪：' + slot.exit['protocol_error']
                 return True, note
             except Exception as exc:
                 last_error = exc
-                self._event(f'恢复原出口第 {attempt} 次失败：{exc}')
+                self._event(f'槽位 {slot.index} 恢复原出口第 {attempt} 次失败：{exc}')
                 if attempt < self._restore_attempts:
                     self._stop.wait(self._restore_delay)
+        used = {str(s.exit.get('node_id')) for s in self.slots if s.exit}
         with self.lock:
             candidates = [dict(n) for n in self.nodes
                           if n.get('id') not in (failed_node_id, previous_node.get('id'))
+                          and str(n.get('id')) not in used
                           and n.get('config')
                           and self._routing_allows(n)
                           and (not self.residential_only or (n.get('ip_type') == 'residential' and n.get('risk_level') != 'high'))]
@@ -664,14 +850,16 @@ class ExitWeaveManager:
             if self._stop.is_set():
                 break
             try:
-                self._connect(str(candidate['id']), node=candidate)
-                return True, f"；原出口恢复失败，已切换到备用出口 {candidate.get('hostname') or candidate['id']}"
+                self._connect(str(candidate['id']), node=candidate, slot=slot)
+                return True, f"；原出口恢复失败，已由预备/备用出口 {candidate.get('hostname') or candidate['id']} 顶替槽位 {slot.index}"
             except Exception as exc:
                 last_error = exc
-                self._event(f"备用出口 {candidate.get('hostname') or candidate['id']} 连接失败：{exc}")
+                self._event(f"槽位 {slot.index} 备用出口 {candidate.get('hostname') or candidate['id']} 连接失败：{exc}")
         return False, f'；恢复原出口也失败：{last_error}'
 
-    def _connect(self, node_id: str, node: dict[str, Any] | None = None) -> dict[str, Any]:
+    def _connect(self, node_id: str, node: dict[str, Any] | None = None,
+                 slot: _Slot | None = None) -> dict[str, Any]:
+        slot = slot or self.slots[0]
         node = node if node is not None else self.classify_one(node_id)
         if self.residential_only and node.get("ip_type") != "residential":
             raise ValueError("已开启仅家宽筛选，该节点类型不符合条件")
@@ -679,53 +867,37 @@ class ExitWeaveManager:
             raise ValueError("该家宽节点风险过高，已被仅家宽筛选排除")
         if not self._routing_allows(node):
             raise ValueError("当前路由模式不允许连接该节点")
-        # Keep the public protocol credentials while switching the VPN
-        # underneath it. Restart sing-box after the new tunnel is ready to
-        # recreate outbound sockets against the replacement interface.
-        self._disconnect(preserve_credentials=True)
+        self._disconnect_slot(slot)
         hostname = str(node.get("hostname") or node_id)
-        self._event(f"正在连接 {hostname}")
+        self._event(f"槽位 {slot.index} 正在连接 {hostname}")
         try:
-            self.tunnel.connect(node)
-            port = config.PROXY_BASE_PORT
-            retained = self._retained_protocol_credentials or {}
-            username = retained.get('socks_username') or (
-                "ew" + secrets.token_urlsafe(6).replace("-", "a").replace("_", "b")[:8])
-            password = retained.get('socks_password') or secrets.token_urlsafe(18)
+            slot.tunnel.connect(node)
+            credentials = self._ensure_slot_credentials(slot)
             proxy = self.proxy_settings.snapshot()
-            if self._retained_protocol_credentials:
-                protocol_credentials = {
-                    key: self._retained_protocol_credentials[key]
-                    for key in ('vless_uuid', 'vmess_uuid', 'trojan_password',
-                                'subscription_token')}
-            else:
-                protocol_credentials = self.protocols.new_credentials()
-                self._retained_protocol_credentials = {
-                    **protocol_credentials,
-                    'socks_username': username, 'socks_password': password}
-                self._save_persistent_credentials()
-            socks = Socks5Server(port, username, password,
-                                 tunnel_ready=lambda: self.tunnel.status()["status"] == "up",
+            socks = Socks5Server(slot.socks_port, credentials['socks_username'],
+                                 credentials['socks_password'],
+                                 tunnel_ready=lambda s=slot: s.tunnel.status()["status"] == "up",
                                  host=proxy['listen_host'],
                                  allowed_sources=['127.0.0.0/8', *proxy['allowed_sources']],
                                  restrict_sources=proxy['restrict_sources'],
-                                 outbound_interface=config.PROXY_INTERFACE)
+                                 outbound_interface=slot.interface)
             socks.start()
         except Exception as exc:
-            # The replacement tunnel did not become usable. Do not leave the
-            # old protocol gateway serving credentials for an absent or failed
-            # VPN exit. Keep the previous identity for the next node attempt.
-            self.protocols.stop()
-            self.tunnel.disconnect()
-            self._event(f"连接 {hostname} 失败：{exc}")
+            slot.tunnel.disconnect()
+            if not self._connected_slots():
+                self.protocols.stop()
+            self._event(f"槽位 {slot.index} 连接 {hostname} 失败：{exc}")
             raise
         with self.lock:
-            self._retained_protocol_credentials = dict(protocol_credentials)
-            self.socks = socks
-            self.exit = {
-                "id": secrets.token_hex(8), "node_id": node_id, "hostname": node.get("hostname"),
-                "port": port, "username": username, "password": password, "status": "up",
-                **protocol_credentials,
+            slot.socks = socks
+            slot.exit = {
+                "id": secrets.token_hex(8), "slot": slot.index,
+                "interface": slot.interface, "node_id": node_id,
+                "hostname": node.get("hostname"), "port": slot.socks_port,
+                "username": credentials['socks_username'],
+                "password": credentials['socks_password'], "status": "up",
+                **{key: credentials[key] for key in
+                   ('vless_uuid', 'vmess_uuid', 'trojan_password', 'subscription_token')},
                 'proxy_host': proxy['public_host'] if proxy['remote_enabled'] else '127.0.0.1',
                 'remote_enabled': proxy['remote_enabled'],
                 "ip": node.get("ip"), "country": node.get("country", ""),
@@ -738,55 +910,53 @@ class ExitWeaveManager:
                 "num_vpn_sessions": node.get("num_vpn_sessions", 0),
                 "total_users": node.get("total_users", 0),
             }
-            self._write_access_file(self.exit)
-        # The gateway was stopped during handoff, so always start it after the
-        # replacement tunnel is ready, while reusing the preserved credentials.
-        generation = self.tunnel.status().get('generation', 0)
-        protocol_error = self._start_protocol_safely(protocol_credentials)
+        generation = slot.tunnel.status().get('generation', 0)
+        protocol_error = self._start_protocols_safely()
         if not protocol_error:
-            self._protocol_generation = generation
+            slot.protocol_generation = generation
         self._protocol_retry_at = time.monotonic() + 5
-        self._egress_failures = 0
-        self._egress_probe_at = time.monotonic() + self._egress_probe_interval
+        slot.egress_failures = 0
+        slot.egress_probe_at = time.monotonic() + self._egress_probe_interval
         if protocol_error:
-            self._event(f'OpenVPN 已连接，但协议服务未就绪：{protocol_error}')
+            self._event(f'槽位 {slot.index} OpenVPN 已连接，但协议服务未就绪：{protocol_error}')
         with self.lock:
-            if self.exit:
-                self.exit['protocol_error'] = protocol_error
-                self._write_access_file(self.exit)
-        self._refresh_subscription_safely()
-        self._event(f"已连接 {node.get('hostname')}，SOCKS5 监听 {proxy['listen_host']}:{port}")
-        return self._public_exit() or {}
+            if slot.exit:
+                slot.exit['protocol_error'] = protocol_error
+            self._write_access_file()
+        self._event(f"槽位 {slot.index} 已连接 {node.get('hostname')}，SOCKS5 监听 {proxy['listen_host']}:{slot.socks_port}")
+        return self._public_exit(slot.exit) or {}
 
-    def disconnect(self) -> None:
+    def disconnect(self, slot: int | None = None) -> None:
+        """Disconnect one slot, or every slot when slot is None (legacy)."""
         with self._connection_lock:
             with self.lock:
-                if self._connection_task['running']:
-                    self._connection_task.update(state='cancelled', running=False,
-                                                 message='连接任务已取消')
-            self._disconnect()
+                for task in self._connection_requests.values():
+                    if task['running'] and (slot is None or task.get('slot') == slot):
+                        task.update(state='cancelled', running=False,
+                                    message='连接任务已取消')
+            targets = self.slots[:self.enabled_slots] if slot is None else [self._slot(slot)]
+            for target in targets:
+                self._disconnect_slot(target)
 
-    def _disconnect(self, preserve_credentials: bool = False) -> None:
-        self._protocol_generation = None
-        self._protocol_retry_at = 0.0
+    def _disconnect_slot(self, slot: _Slot) -> None:
+        slot.protocol_generation = None
         with self.lock:
-            keys = ('vless_uuid', 'vmess_uuid', 'trojan_password', 'subscription_token')
-            if self.exit and all(key in self.exit for key in keys):
-                retained = {key: self.exit[key] for key in keys}
-                retained['socks_username'] = self.exit.get('username', '')
-                retained['socks_password'] = self.exit.get('password', '')
-                self._retained_protocol_credentials = retained
-                self._save_persistent_credentials()
-            socks, self.socks = self.socks, None
-            had_exit = self.exit is not None or self.tunnel.active_node() is not None
-            self.exit = None
-            self._clear_access_file()
+            socks, slot.socks = slot.socks, None
+            had_exit = slot.exit is not None or slot.tunnel.active_node() is not None
+            slot.exit = None
         if socks:
             socks.stop()
-        self.protocols.stop()
-        self.tunnel.disconnect()
+        slot.tunnel.disconnect()
+        if not self._connected_slots():
+            self.protocols.stop()
+        with self.lock:
+            self._write_access_file()
         if had_exit:
-            self._event("已断开当前出口")
+            self._event(f"槽位 {slot.index} 已断开出口")
+
+    # Legacy name kept for internal callers/tests.
+    def _disconnect(self, preserve_credentials: bool = False, slot: _Slot | None = None) -> None:
+        self._disconnect_slot(slot or self.slots[0])
 
     def _refresh_subscription_safely(self) -> None:
         if not self.subscription_server:
@@ -794,26 +964,33 @@ class ExitWeaveManager:
         try:
             self.subscription_server.refresh()
         except Exception as exc:
-            # Port 443 is an optional convenience endpoint. Its failure must
-            # not invalidate SOCKS5 or the three protocol inbounds.
             self._event(f'订阅 HTTPS 服务暂不可用：{exc}')
 
-    def _start_protocol_safely(self, credentials: dict[str, str]) -> str:
+    def _protocol_slot_specs(self) -> list[dict[str, Any]]:
+        return [{'slot': s.index, 'interface': s.interface,
+                 'credentials': self._ensure_slot_credentials(s)} for s in self.slots[:self.enabled_slots]]
+
+    def _start_protocols_safely(self) -> str:
+        """(Re)start the single sing-box with all 10 slot users/outbounds."""
         try:
             settings = self.protocols.settings()
-            return self.protocols.start(settings['domain'], credentials)
+            specs = self._protocol_slot_specs()
+            primary = {k: specs[0]['credentials'][k] for k in
+                       ('vless_uuid', 'vmess_uuid', 'trojan_password', 'subscription_token')}
+            return self.protocols.start(settings['domain'], primary, specs)
         except Exception as exc:
-            # Protocol services are optional. A malformed local setting or a
-            # filesystem error must never take down a working SOCKS5 tunnel.
             self.protocols.stop()
             return f'协议服务暂不可用：{exc}'
+
+    # Legacy alias.
+    def _start_protocol_safely(self, credentials: dict[str, str] | None = None) -> str:
+        return self._start_protocols_safely()
 
     def set_proxy_settings(self, enabled: bool, host: str, sources: str | list[str],
                            restrict_sources: bool = False) -> dict:
         with self._connection_lock:
             with self.lock:
                 self.proxy_settings.save(enabled, host, sources, restrict_sources)
-            # Reconnect explicitly so old sessions and credentials cannot survive a policy change.
             self.disconnect()
             self._event('远程代理设置已保存，请重新选择节点连接')
             return self.proxy_settings.snapshot()
@@ -821,20 +998,20 @@ class ExitWeaveManager:
     def set_protocol_domain(self, domain: str) -> dict[str, str]:
         with self._connection_lock:
             result = self.protocols.set_domain(domain)
-            if self.exit:
-                credentials = {key: self.exit[key] for key in
-                               ('vless_uuid', 'vmess_uuid', 'trojan_password', 'subscription_token')}
-                self.exit['protocol_error'] = self._start_protocol_safely(credentials)
+            if self._connected_slots():
+                error = self._start_protocols_safely()
+                for slot in self._connected_slots():
+                    slot.exit['protocol_error'] = error
             self._refresh_subscription_safely()
             return result
 
     def request_certificate(self) -> dict[str, str]:
         result = self.protocols.request_certificate()
         with self._connection_lock:
-            if self.exit:
-                credentials = {key: self.exit[key] for key in
-                               ('vless_uuid', 'vmess_uuid', 'trojan_password', 'subscription_token')}
-                self.exit['protocol_error'] = self._start_protocol_safely(credentials)
+            if self._connected_slots():
+                error = self._start_protocols_safely()
+                for slot in self._connected_slots():
+                    slot.exit['protocol_error'] = error
             self._refresh_subscription_safely()
         return result
 
@@ -844,46 +1021,50 @@ class ExitWeaveManager:
             return ''
         country = exit_data.get('country') or exit_data.get('country_short') or ''
         ip = exit_data.get('ip') or ''
-        return ' '.join(x for x in (str(country), str(ip)) if x)
+        base = ' '.join(x for x in (str(country), str(ip)) if x)
+        slot = exit_data.get('slot')
+        return f'槽位{slot} {base}'.strip() if slot else base
 
     def subscription(self, token: str) -> str | None:
+        """One VLESS node per connected slot (not per protocol)."""
         with self.lock:
-            if not self.exit or not secrets.compare_digest(
-                    str(self.exit.get('subscription_token', '')), token):
+            connected = self._connected_slots()
+            if not connected:
+                return None
+            expected = str((self._slot_credentials.get(1) or {}).get('subscription_token', ''))
+            if not expected or not secrets.compare_digest(expected, token):
                 return None
             protocol = self.protocols.status()
             if not protocol['available']:
                 return None
-            socks = {'remote_enabled': self.proxy_settings.snapshot()['remote_enabled'],
-                     'username': str(self.exit['username']), 'password': str(self.exit['password']),
-                     'port': str(self.exit['port'])}
-            return self.protocols.subscription(self.protocols.links(str(protocol['domain']), socks, self._node_label(self.exit)))
+            links = []
+            for slot in connected:
+                slot_links = self.protocols.links(
+                    str(protocol['domain']), None, self._node_label(slot.exit),
+                    credentials=self._slot_credentials.get(slot.index))
+                links.append(slot_links['vless'])
+            return subscription_from_links(links)
 
     def set_residential_only(self, enabled: bool) -> None:
         with self._connection_lock:
             with self.lock:
                 self.residential_only = bool(enabled)
-                active = dict(self.exit) if self.exit else None
-            if enabled and active:
-                try:
-                    node = self._find_node(str(active["node_id"]))
-                except ValueError:
-                    node = active
-                if node.get("ip_type") != "residential" or node.get("risk_level") == "high":
-                    self.disconnect()
-                    self._event("仅家宽已开启，已断开不符合条件的出口")
+            if enabled:
+                for slot in list(self.slots[:self.enabled_slots]):
+                    if not slot.exit:
+                        continue
+                    try:
+                        node = self._find_node(str(slot.exit["node_id"]))
+                    except ValueError:
+                        node = slot.exit
+                    if node.get("ip_type") != "residential" or node.get("risk_level") == "high":
+                        self._disconnect_slot(slot)
+                        self._event(f"仅家宽已开启，已断开槽位 {slot.index} 不符合条件的出口")
 
     def snapshot(self) -> dict[str, Any]:
         with self.lock:
-            current = self.tunnel.status()
-            # Reads must not tear down a gateway during OpenVPN's soft
-            # reconnect, or race the start of a replacement connection.
-            public_exit = self._public_exit()
-            if public_exit:
-                public_exit['status'] = current['status']
             supported, reason = self.tunnel.supported()
             visible_all = nodes.filter_candidates(self.nodes, self.residential_only)
-            visible = visible_all
             country_counts: dict[str, dict[str, Any]] = {}
             for n in visible_all:
                 code = str(n.get("country_short") or "")
@@ -891,22 +1072,44 @@ class ExitWeaveManager:
                     entry = country_counts.setdefault(
                         code, {"country": n.get("country") or code, "count": 0})
                     entry["count"] += 1
+            slots = []
+            for slot in self.slots:
+                status = slot.tunnel.status()
+                public = self._public_exit(slot.exit)
+                if public:
+                    public['status'] = status['status']
+                slots.append({
+                    'slot': slot.index, 'enabled': slot.index <= self.enabled_slots,
+                    'interface': slot.interface, 'socks_port': slot.socks_port,
+                    'status': status['status'] if slot.exit else 'down',
+                    'exit': public, 'tunnel_log': status.get('log', []),
+                })
+            first = next((s for s in slots if s['exit']), None)
             return {
                 "version": config.VERSION, "demo": False, "platform_supported": supported,
                 "platform_reason": reason, "residential_only": self.residential_only,
                 "refreshing": self.refreshing, "last_refresh": self.last_refresh,
                 "source": self.source, "source_stale": bool(self.last_refresh and time.time() - self.last_refresh > config.FETCH_INTERVAL * 2),
-                "error": self.error, "nodes": [self._public_node(n) for n in visible],
+                "error": self.error, "nodes": [self._public_node(n) for n in visible_all],
                 "country_counts": country_counts, "node_pool_size": len(self.nodes),
-                "exit": public_exit, "events": list(self.events),
-                "tunnel_status": current["status"], "tunnel_log": current.get("log", []),
-                "update": self.updater.snapshot(),
+                "exit": first['exit'] if first else None,
+                "slots": slots, "enabled_slots": self.enabled_slots,
+                "max_slots": config.MAX_SLOTS,
+                "connected_slots": sum(1 for s in slots if s['exit']),
+                "events": list(self.events),
+                "tunnel_status": first['status'] if first else 'down',
+                "tunnel_log": first['tunnel_log'] if first else [],
+                'update': self.updater.snapshot(),
                 'proxy_settings': self.proxy_settings.snapshot(),
                 'protocol_settings': self._safe_protocol_settings(),
                 'protocol_status': self.protocols.status(),
                 'connection_task': dict(self._connection_task),
+                'connection_tasks': [dict(t) for t in self._connection_requests.values() if t.get('running')],
                 'test_results': dict(self._test_results),
-                'testing_node_id': self._testing_node_id, 'standby_node_ids': list(self._standby_ids), 'routing': dict(self.routing),
+                'testing_node_id': self._testing_node_id,
+                'standby_node_ids': list(self._standby_ids),
+                'standby_target': self._standby_target,
+                'routing': dict(self.routing),
             }
 
     def _safe_protocol_settings(self) -> dict[str, str]:
@@ -915,23 +1118,49 @@ class ExitWeaveManager:
         except (OSError, ValueError) as exc:
             return {'domain': '', 'error': str(exc)}
 
-    def credentials(self) -> dict[str, Any]:
+    def credentials(self, slot: int | None = None) -> dict[str, Any]:
         with self.lock:
-            if not self.exit:
+            connected = self._connected_slots()
+            if slot is not None:
+                connected = [s for s in connected if s.index == slot]
+            if not connected:
                 raise ValueError("当前没有活动出口")
-            credentials = {"username": str(self.exit["username"]),
-                           "password": str(self.exit["password"])}
             protocol = self.protocols.status()
-            result: dict[str, Any] = {'username': credentials['username'],
-                                      'password': credentials['password'],
-                                      'protocol_available': bool(protocol['available']),
-                                      'protocol_error': str(protocol['error'])}
+            subscription_url = ''
             if protocol['available']:
-                socks = {**credentials, 'port': str(self.exit['port']),
-                         'remote_enabled': self.proxy_settings.snapshot()['remote_enabled']}
-                result.update(links=self.protocols.links(str(protocol['domain']), socks, self._node_label(self.exit)),
-                              subscription_url=(f"https://{protocol['domain']}:{config.SUBSCRIPTION_PORT}/sub/"
-                                                f"{self.exit['subscription_token']}"))
+                token = (self._slot_credentials.get(1) or {}).get('subscription_token', '')
+                subscription_url = (f"https://{protocol['domain']}:{config.SUBSCRIPTION_PORT}"
+                                    f"/sub/{token}")
+            slot_entries = []
+            for item in connected:
+                data = item.exit or {}
+                entry: dict[str, Any] = {
+                    'slot': item.index, 'port': item.socks_port,
+                    'interface': item.interface,
+                    'username': str(data.get('username', '')),
+                    'password': str(data.get('password', '')),
+                    'label': self._node_label(data),
+                    'hostname': data.get('hostname'), 'ip': data.get('ip'),
+                    'country': data.get('country', ''),
+                }
+                if protocol['available']:
+                    socks = {'remote_enabled': self.proxy_settings.snapshot()['remote_enabled'],
+                             'username': entry['username'], 'password': entry['password'],
+                             'port': str(item.socks_port)}
+                    entry['links'] = self.protocols.links(
+                        str(protocol['domain']), socks, entry['label'],
+                        credentials=self._slot_credentials.get(item.index))
+                slot_entries.append(entry)
+            first = slot_entries[0]
+            result: dict[str, Any] = {
+                'username': first['username'], 'password': first['password'],
+                'protocol_available': bool(protocol['available']),
+                'protocol_error': str(protocol['error']),
+                'slots': slot_entries,
+            }
+            if protocol['available']:
+                result.update(links=first.get('links', {}),
+                              subscription_url=subscription_url)
             return result
 
     def check_update(self) -> dict[str, Any]:
@@ -940,10 +1169,11 @@ class ExitWeaveManager:
     def apply_update(self, expected_commit: str) -> dict[str, Any]:
         return self.updater.apply(expected_commit)
 
-    def _public_exit(self) -> dict[str, Any] | None:
-        if not self.exit:
+    @staticmethod
+    def _public_exit(exit_data: dict[str, Any] | None) -> dict[str, Any] | None:
+        if not exit_data:
             return None
-        return {key: value for key, value in self.exit.items() if key not in {
+        return {key: value for key, value in exit_data.items() if key not in {
             "username", "password", "vless_uuid", "vmess_uuid", "trojan_password", "subscription_token"}}
 
     @staticmethod

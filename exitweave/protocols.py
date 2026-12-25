@@ -104,29 +104,46 @@ class ProtocolGateway:
                 'trojan_password': secrets.token_urlsafe(24),
                 'subscription_token': secrets.token_urlsafe(32)}
 
-    def config_document(self, domain: str, credentials: dict[str, str]) -> dict:
+    def config_document(self, domain: str, credentials: dict[str, str],
+                        slots: list[dict] | None = None) -> dict:
+        """One sing-box, legacy ports, one user per slot routed to its tun.
+
+        slots: [{slot, interface, credentials}]; defaults to slot 1 only.
+        """
         cert, key = self.certificate_paths(domain)
         tls = {'enabled': True, 'server_name': domain,
                'certificate_path': str(cert), 'key_path': str(key)}
+        if not slots:
+            slots = [{'slot': 1, 'interface': config.PROXY_INTERFACE,
+                      'credentials': credentials}]
         inbounds = []
-        for protocol, port, path, user in (
-            ('vless', config.VLESS_PORT, '/exitweave-vless', {'uuid': credentials['vless_uuid']}),
-            ('vmess', config.VMESS_PORT, '/exitweave-vmess', {'uuid': credentials['vmess_uuid']}),
-            ('trojan', config.TROJAN_PORT, '/exitweave-trojan', {'password': credentials['trojan_password']}),
+        for protocol, port, path, field in (
+            ('vless', config.VLESS_PORT, '/exitweave-vless', 'vless_uuid'),
+            ('vmess', config.VMESS_PORT, '/exitweave-vmess', 'vmess_uuid'),
+            ('trojan', config.TROJAN_PORT, '/exitweave-trojan', 'trojan_password'),
         ):
+            users = []
+            for item in slots:
+                cred = item['credentials']
+                user = {'name': f"slot{item['slot']}"}
+                user['uuid' if field.endswith('uuid') else 'password'] = cred[field]
+                users.append(user)
             inbounds.append({'type': protocol, 'tag': protocol, 'listen': '0.0.0.0',
-                             'listen_port': port, 'users': [user], 'tls': dict(tls),
+                             'listen_port': port, 'users': users, 'tls': dict(tls),
                              'transport': {'type': 'ws', 'path': path}})
+        outbounds = [{'type': 'direct', 'tag': f"direct-slot{item['slot']}",
+                      'bind_interface': item['interface'],
+                      'domain_resolver': {'server': 'local', 'strategy': 'ipv4_only'}}
+                     for item in slots]
+        rules = [{'auth_user': [f"slot{item['slot']}"],
+                  'outbound': f"direct-slot{item['slot']}"} for item in slots]
         return {'log': {'level': 'warn'},
                 'dns': {'servers': [{'type': 'local', 'tag': 'local'}]},
-                'inbounds': inbounds,
-                'outbounds': [{'type': 'direct', 'tag': 'direct',
-                               'bind_interface': config.PROXY_INTERFACE,
-                               'domain_resolver': {'server': 'local',
-                                                   'strategy': 'ipv4_only'}}],
-                'route': {'final': 'direct'}}
+                'inbounds': inbounds, 'outbounds': outbounds,
+                'route': {'rules': rules, 'final': outbounds[0]['tag']}}
 
-    def start(self, domain: str, credentials: dict[str, str]) -> str:
+    def start(self, domain: str, credentials: dict[str, str],
+              slots: list[dict] | None = None) -> str:
         with self._lock:
             self.stop()
             self._domain, self._credentials = domain, dict(credentials)
@@ -137,7 +154,7 @@ class ProtocolGateway:
                 self._error = '服务器未安装 sing-box。请在 VPS 重新运行安装脚本'
                 return self._error
             path = config.DATA_DIR / 'sing-box.json'
-            path.write_text(json.dumps(self.config_document(domain, credentials), indent=2) + '\n',
+            path.write_text(json.dumps(self.config_document(domain, credentials, slots), indent=2) + '\n',
                             encoding='utf-8')
             os.chmod(path, 0o600)
             try:
@@ -179,10 +196,11 @@ class ProtocolGateway:
         return {'available': bool(running), 'domain': self._domain,
                 'error': self._error, 'log': list(self._log[-10:])}
 
-    def links(self, host: str, socks: dict[str, str] | None = None, label: str = '') -> dict[str, str]:
+    def links(self, host: str, socks: dict[str, str] | None = None, label: str = '',
+              credentials: dict[str, str] | None = None) -> dict[str, str]:
         name = label.strip() or 'ExitWeave'
         safe_name = quote(name, safe='')
-        credentials = self._credentials
+        credentials = credentials or self._credentials
         domain = self._domain
         safe_domain = quote(domain, safe='.-')
         vless_id = credentials['vless_uuid']
@@ -209,3 +227,7 @@ class ProtocolGateway:
     def subscription(links: dict[str, str]) -> str:
         payload = '\n'.join(links.values()).encode('utf-8')
         return base64.b64encode(payload).decode('ascii')
+
+
+def subscription_from_links(link_list: list[str]) -> str:
+    return base64.b64encode('\n'.join(link_list).encode('utf-8')).decode('ascii')

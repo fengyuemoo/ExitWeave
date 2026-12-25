@@ -1,7 +1,7 @@
-"""单活动 OpenVPN 隧道生命周期管理。
+"""OpenVPN 隧道生命周期管理（每槽位一个实例、一个 tun 设备）。
 
-本版本为单机 Linux MVP。VPNGate 配置会通过 OpenVPN 写入主机路由，因而服务
-默认只绑定回环地址。多隧道并行需要独立网络命名空间，当前版本不会伪装支持。
+隧道使用 route-nopull：不接管主机默认路由，代理流量靠 SO_BINDTODEVICE /
+sing-box bind_interface 绑定到本槽位的 tun 设备，多条隧道可并行。
 """
 
 from __future__ import annotations
@@ -85,7 +85,8 @@ def _prepare_config(config_text: str) -> str:
 
 
 class TunnelManager:
-    def __init__(self) -> None:
+    def __init__(self, interface: str | None = None) -> None:
+        self.interface = interface or config.PROXY_INTERFACE
         self._lock = threading.RLock()
         self._process: subprocess.Popen[str] | None = None
         self._config_path: Path | None = None
@@ -198,9 +199,13 @@ class TunnelManager:
         try:
             os.fchmod(fd, 0o600)
             with os.fdopen(fd, "w", encoding="utf-8") as stream:
-                # VPNGate 的 redirect-gateway push 用于把主机出口切入本隧道。
-                # 单隧道 MVP 不设置 route-nopull，否则 SOCKS 流量会直出本机网络。
-                stream.write(_prepare_config(str(node["config"])))
+                # Multi-slot: never take over the host default route. Each
+                # slot owns one tun device and proxy traffic binds to it.
+                text = "\n".join(
+                    line for line in _prepare_config(str(node["config"])).splitlines()
+                    if not line.strip().lower().startswith(("dev ", "dev-node")))
+                stream.write(text)
+                stream.write(f"\ndev {self.interface}\nroute-nopull\n")
             command = [config.OPENVPN_BIN, "--config", str(self._config_path), "--auth-nocache"]
             with self._lock:
                 self._node = node
@@ -221,7 +226,7 @@ class TunnelManager:
                 with self._lock:
                     ready = self._process is process and self._connected_at is not None
                 if ready:
-                    _check_egress(config.PROXY_INTERFACE)
+                    _check_egress(self.interface)
                     with self._lock:
                         if self._process is not process or self._connected_at is None or process.poll() is not None:
                             raise TunnelError("出站探测期间 OpenVPN 已断开")
@@ -272,7 +277,7 @@ class TunnelManager:
 
     def egress_ok(self) -> bool:
         try:
-            _check_egress(config.PROXY_INTERFACE)
+            _check_egress(self.interface)
             return True
         except Exception:
             return False

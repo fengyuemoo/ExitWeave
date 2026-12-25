@@ -50,13 +50,15 @@ class ConnectionTaskTests(unittest.TestCase):
         manager = self.manager
         task = manager.queue_connection('new', 'request-one')
         self.assertEqual(manager.queue_connection('new', 'request-one')['id'], task['id'])
-        with self.assertRaisesRegex(ValueError, '正在'):
-            manager.queue_connection('old', 'request-two')
+        # A second task may queue behind the first (sequential workers).
+        second = manager.queue_connection('old', 'request-two')
+        self.assertTrue(second['running'])
         manager.start_connection(task['id'])
         self.wait_task()
         self.assertEqual(manager.queue_connection('new', 'request-one')['id'], task['id'])
         manager.start_connection(task['id'])
-        manager.tunnel.connect.assert_called_once()
+        # Both queued tasks ran exactly once; duplicate id did not re-run.
+        self.assertEqual(manager.tunnel.connect.call_count, 2)
 
     def test_failed_switch_restores_original_node_and_protocol_identity(self):
         manager = self.manager

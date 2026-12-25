@@ -114,7 +114,7 @@ function syncActionButtons() {
   const disconnectButton = $('disconnect-button');
   disconnectButton.disabled = !activeExit || !!state.connectionRequest
     || !!state.data?.connection_task?.running || pending?.type === 'disconnect';
-  disconnectButton.textContent = pending?.type === 'disconnect' ? '正在断开…' : '断开出口';
+  disconnectButton.textContent = pending?.type === 'disconnect' ? '正在断开…' : '断开全部出口';
 }
 
 function beginAction(type, nodeId = '') {
@@ -162,6 +162,7 @@ function renderRows() {
   const country = $('country-filter').value;
   const risk = $('risk-filter')?.value || 'all';
   const fav = state.favOnly ? 'fav' : 'all';
+  const activeNodeIds = new Set((state.data?.slots || []).filter((x) => x.exit).map((x) => x.exit.node_id));
   const activeNodeId = state.data?.exit?.node_id;
   const routing = state.data?.routing || {};
   const routingAllows = (node) => {
@@ -180,8 +181,8 @@ function renderRows() {
     && (risk === 'all' || (node.risk_level || 'unknown') === risk)
     && (fav === 'all' || (fav === 'fav') === (state.data?.routing?.favorite_node_ids || []).includes(node.id))
     && [node.hostname, node.country, node.ip].join(' ').toLowerCase().includes(query)
-  )).sort((left, right) => (Number(right.id === activeNodeId) - Number(left.id === activeNodeId)) || (Number((state.data.standby_node_ids || []).includes(right.id)) - Number((state.data.standby_node_ids || []).includes(left.id))));
-  $('list-count').textContent = list.length + ' / ' + state.nodes.length + ' 个节点 · 预备 ' + (state.data.standby_node_ids || []).length + '/3';
+  )).sort((left, right) => (Number(activeNodeIds.has(right.id)) - Number(activeNodeIds.has(left.id))) || (Number((state.data.standby_node_ids || []).includes(right.id)) - Number((state.data.standby_node_ids || []).includes(left.id))));
+  $('list-count').textContent = list.length + ' / ' + state.nodes.length + ' 个节点 · 预备 ' + (state.data.standby_node_ids || []).length + '/' + (state.data.standby_target || 3);
   const pageSize = 20;
   const pageCount = Math.max(1, Math.ceil(list.length / pageSize));
   if (nodePage > pageCount) nodePage = pageCount;
@@ -196,7 +197,7 @@ function renderRows() {
     if (next) next.onclick = () => { nodePage += 1; renderRows(); };
   }
   $('node-rows').innerHTML = pageList.length ? pageList.map((node) => (
-    '<tr' + (node.id === activeNodeId ? ' class="active-node-row"' : ((state.data.standby_node_ids || []).includes(node.id) ? ' class="standby-node-row"' : '')) + '><td><b>'
+    '<tr' + (activeNodeIds.has(node.id) ? ' class="active-node-row"' : ((state.data.standby_node_ids || []).includes(node.id) ? ' class="standby-node-row"' : '')) + '><td><b>'
     + esc(node.country || '未知地区') + '</b><small>' + esc(node.hostname)
     + '</small></td><td><code>' + esc(node.ip)
     + '</code></td><td><span class="type ' + esc(node.ip_type || 'unknown') + '">'
@@ -215,10 +216,10 @@ function renderRows() {
       : state.testResults?.[node.id] === true ? '✓ 可用'
       : state.testResults?.[node.id] === false ? '✗ 不可用' : '测试') + '</button> '
     + '<button class="button primary small connect" data-id="'
-    + esc(node.id) + '" ' + ((node.id === activeNodeId || !state.data?.platform_supported || state.pendingAction?.type === 'connect'
+    + esc(node.id) + '" ' + ((activeNodeIds.has(node.id) || !state.data?.platform_supported || state.pendingAction?.type === 'connect'
       || state.connectionRequest || state.data?.connection_task?.running) ? 'disabled' : '')
     + '>' + (state.pendingAction?.type === 'connect' && state.pendingAction.nodeId === node.id
-      ? '正在连接…' : node.id === activeNodeId ? '已连接' : '连接') + '</button> '
+      ? '正在连接…' : activeNodeIds.has(node.id) ? '已连接' : '连接') + '</button> '
     + '<button class="button secondary small fav-node' + ((state.data?.routing?.favorite_node_ids||[]).includes(node.id) ? ' faved' : '') + '" data-id="' + esc(node.id) + '">' + ((state.data?.routing?.favorite_node_ids||[]).includes(node.id) ? '★ 收藏' : '☆ 收藏') + '</button> '
     + '<button class="button secondary small delete-node" data-id="'
     + esc(node.id) + '">删除</button></td></tr>'
@@ -468,10 +469,10 @@ function render(data) {
   $('connection-pill').className = 'pill ' + (switching || tunnelState === 'connecting' ? 'working'
     : activeExit && tunnelState === 'up' ? 'good' : 'muted');
   if (activeExit) {
-    $('current-node').textContent = activeExit.hostname || '活动出口';
+    $('current-node').textContent = (data.connected_slots || 1) + ' 个槽位已连接';
     $('current-ip').textContent = (activeExit.ip || '—') + ' · '
       + (labels[activeExit.ip_type] || labels.unknown);
-    $('current-port').textContent = activeExit.port;
+    $('current-port').textContent = (data.slots || []).filter((x) => x.exit).map((x) => x.socks_port).join(', ') || activeExit.port;
     $('exit-name').textContent = activeExit.hostname || '—';
     $('exit-ip').textContent = (activeExit.ip || '—') + ' · '
       + (labels[activeExit.ip_type] || labels.unknown);
@@ -492,6 +493,7 @@ function render(data) {
   }
   if (!data.platform_supported) note(data.platform_reason || '当前平台不支持真实隧道', true);
   else if (data.error) note(data.error, true);
+  renderSlots(data);
   renderRows();
   renderLogs(data);
   renderUpdate(data.update);
@@ -551,7 +553,7 @@ async function reconcileConnectionTask(task) {
   if (pending.submitting) return;
   pending.submitting = true;
   try {
-    const result = await post('/api/connect', { node_id: pending.node_id, request_id: pending.request_id });
+    const result = await post('/api/connect', { node_id: pending.node_id, slot: pending.slot, request_id: pending.request_id });
     if (result.connection_task && !result.connection_task.running && state.connectionRequest === pending) {
       await reconcileConnectionTask(result.connection_task);
     }
@@ -568,10 +570,13 @@ async function reconcileConnectionTask(task) {
 }
 
 async function connect(id) {
-  if (state.connectionRequest || state.data?.connection_task?.running) return;
+  if (state.connectionRequest) return;
   const action = beginAction('connect', id);
   if (!action) return;
-  const pending = { node_id: id, started_at: Date.now(), request_id: Date.now().toString(36) + '-'
+  const chosen = (typeof document !== 'undefined' && $('connect-slot')?.value) || 'auto';
+  const empty = (state.data?.slots || []).find((x) => x.enabled && !x.exit);
+  const slot = chosen === 'auto' ? (empty ? empty.slot : 1) : Number(chosen);
+  const pending = { node_id: id, slot, started_at: Date.now(), request_id: Date.now().toString(36) + '-'
     + Math.random().toString(36).slice(2) };
   state.connectionRequest = pending;
   sessionStorage.setItem('exitweave-connection-request', JSON.stringify(pending));
@@ -579,7 +584,7 @@ async function connect(id) {
   state.shown = false;
   state.credentialData = null;
   try {
-    const result = await post('/api/connect', { node_id: id, request_id: pending.request_id });
+    const result = await post('/api/connect', { node_id: id, slot, request_id: pending.request_id });
     if (result.connection_task && !result.connection_task.running) {
       await reconcileConnectionTask(result.connection_task);
     } else {
@@ -664,8 +669,9 @@ $('disconnect-button').onclick = async () => {
   const action = beginAction('disconnect');
   if (!action) return;
   try {
-    if (state.data) state.data.exit = null;
-    renderRows(); note('出口已断开');
+    if (state.data) { state.data.exit = null; state.data.connected_slots = 0;
+      (state.data.slots || []).forEach((x) => { x.exit = null; }); renderSlots(state.data); }
+    renderRows(); note('全部出口已断开');
     await post('/api/disconnect');
     refresh();
   } catch (error) {
@@ -723,23 +729,31 @@ $('reveal-button').onclick = async () => {
 
 function renderProtocolLinks(credentials) {
   const container = $('protocol-links');
-  if (!credentials.protocol_available || !credentials.links) {
+  if (!credentials.protocol_available || !credentials.slots?.length) {
     container.innerHTML = '<p class="quiet">' + esc(credentials.protocol_error || '加密协议暂不可用') + '</p>';
     container.classList.remove('hidden');
     return;
   }
   const names = { vless: 'VLESS', vmess: 'VMess', trojan: 'Trojan', socks5: 'SOCKS5' };
-  const rows = Object.entries(credentials.links).map(([kind, link]) => (
-    '<div class="protocol-link-row"><span>' + esc(names[kind] || kind) + '</span><code>'
-    + esc(link) + '</code><button class="button secondary protocol-copy" data-kind="' + esc(kind)
-    + '">复制</button></div>'
-  )).join('');
-  container.innerHTML = '<h3>客户端配置</h3>' + rows
+  const groups = credentials.slots.map((entry) => {
+    const rows = Object.entries(entry.links || {}).map(([kind, link]) => (
+      '<div class="protocol-link-row"><span>' + esc(names[kind] || kind) + '</span><code>'
+      + esc(link) + '</code><button class="button secondary protocol-copy" data-slot="' + entry.slot
+      + '" data-kind="' + esc(kind) + '">复制</button></div>'
+    )).join('');
+    return '<div class="protocol-slot"><h4>槽位 ' + entry.slot + ' · ' + esc(entry.label || '')
+      + ' · SOCKS5 ' + entry.port + '</h4>' + rows + '</div>';
+  }).join('');
+  container.innerHTML = '<h3>客户端配置（按槽位）</h3>' + groups
     + '<div class="protocol-link-row subscription-row"><span>订阅链接</span><code>'
-    + esc(credentials.subscription_url || '') + '</code><button id="subscription-copy" class="button secondary">复制</button></div>';
+    + esc(credentials.subscription_url || '') + '</code><button id="subscription-copy" class="button secondary">复制</button></div>'
+    + '<p class="quiet">订阅里每槽位一条 VLESS 节点（名称含槽位/国家/IP）。</p>';
   container.classList.remove('hidden');
   container.querySelectorAll('.protocol-copy').forEach((button) => {
-    button.onclick = () => copyText(credentials.links[button.dataset.kind], '协议链接已复制');
+    button.onclick = () => {
+      const entry = credentials.slots.find((x) => x.slot === Number(button.dataset.slot));
+      copyText(entry?.links?.[button.dataset.kind], '协议链接已复制');
+    };
   });
   $('subscription-copy').onclick = () => copyText(credentials.subscription_url, '订阅链接已复制');
 }
@@ -955,3 +969,59 @@ document.addEventListener('keydown', (event) => {
 if (state.token) refresh();
 else login();
 setInterval(refresh, 1000);
+
+function renderSlots(data) {
+  const slots = (data.slots || []).filter((s) => s.enabled);
+  const enabled = data.enabled_slots || 1;
+  const max = data.max_slots || 10;
+  $('slots-summary').textContent = '已连接 ' + (data.connected_slots || 0) + ' / 启用 ' + enabled + ' / 共 ' + max;
+  const select = $('enabled-slots');
+  if (select.options.length !== max) {
+    select.innerHTML = Array.from({length: max}, (_, i) =>
+      '<option value="' + (i + 1) + '">' + (i + 1) + ' 个</option>').join('');
+  }
+  if (!state.pendingSlots) select.value = String(enabled);
+  const connectSelect = $('connect-slot');
+  const previous = connectSelect.value || 'auto';
+  connectSelect.innerHTML = '<option value="auto">自动（第一个空槽）</option>' + slots.map((s) =>
+    '<option value="' + s.slot + '">槽位 ' + s.slot + (s.exit ? '（已连接，切换）' : '（空）') + '</option>').join('');
+  connectSelect.value = [...connectSelect.options].some((o) => o.value === previous) ? previous : 'auto';
+  $('slot-cards').innerHTML = slots.map((s) => {
+    const exit = s.exit;
+    return '<div class="slot-card' + (exit ? ' connected' : '') + '"><span class="label">槽位 ' + s.slot
+      + ' · SOCKS5 ' + s.socks_port + '</span><b>' + esc(exit ? (exit.hostname || '已连接') : '未连接') + '</b>'
+      + '<small>' + esc(exit ? ((exit.country || '') + ' ' + (exit.ip || '')) : '从节点列表连接，或选槽位后连接') + '</small>'
+      + '<small>状态：' + esc(exit ? s.status : '空闲') + '</small>'
+      + (exit ? '<button class="button danger small slot-disconnect" data-slot="' + s.slot + '">断开槽位 ' + s.slot + '</button>' : '')
+      + '</div>';
+  }).join('');
+  document.querySelectorAll('.slot-disconnect').forEach((button) => {
+    button.onclick = () => disconnectSlot(Number(button.dataset.slot));
+  });
+}
+
+async function disconnectSlot(slot) {
+  if (state.data?.slots) {
+    const entry = state.data.slots.find((s) => s.slot === slot);
+    if (entry) { entry.exit = null; entry.status = 'down'; }
+    state.data.connected_slots = state.data.slots.filter((s) => s.exit).length;
+    if (!state.data.connected_slots) state.data.exit = null;
+    renderSlots(state.data); renderRows(); note('槽位 ' + slot + ' 已断开');
+  }
+  try { await post('/api/disconnect', {slot}); refresh(); }
+  catch (error) { note(error.message, true); refresh(); }
+}
+
+$('enabled-slots').onchange = async (event) => {
+  const count = Number(event.target.value);
+  state.pendingSlots = count;
+  if (state.data) {
+    state.data.enabled_slots = count;
+    state.data.slots = (state.data.slots || []).map((s) => ({...s, enabled: s.slot <= count, exit: s.slot <= count ? s.exit : null}));
+    renderSlots(state.data);
+  }
+  note('启用槽位数已设为 ' + count);
+  try { await post('/api/slots', {enabled_slots: count}); }
+  catch (error) { note('保存失败：' + error.message, true); }
+  finally { state.pendingSlots = null; refresh(); }
+};

@@ -25,7 +25,7 @@ test('connected node is shown first and clearly marked in the directory', () => 
         { id: 'other', country: 'Other', hostname: 'other.example', ip: '192.0.2.2' },
         { id: 'active', country: 'Active', hostname: 'active.example', ip: '192.0.2.1' },
       ],
-      data: { exit: { node_id: 'active' }, platform_supported: true },
+      data: { exit: { node_id: 'active' }, slots: [{ slot: 1, enabled: true, exit: { node_id: 'active' } }], platform_supported: true },
       pendingAction: null,
     },
     labels: { unknown: '未知' },
@@ -34,11 +34,11 @@ test('connected node is shown first and clearly marked in the directory', () => 
     document: { querySelectorAll: () => [] },
     esc: (value) => String(value ?? ''),
   };
-  vm.runInNewContext(renderRowsSource + '; renderRows();', context);
+  vm.runInNewContext('let nodePage = 1; const pendingFav = new Map(); const pendingDelete = new Set();' + renderRowsSource + '; renderRows();', context);
 
   assert.ok(elements['node-rows'].innerHTML.indexOf('active.example')
     < elements['node-rows'].innerHTML.indexOf('other.example'), elements['node-rows'].innerHTML);
-  assert.match(elements['node-rows'].innerHTML, /当前连接/);
+  assert.match(elements['node-rows'].innerHTML, /已连接/);
   assert.match(elements['node-rows'].innerHTML, /active-node-row/);
 });
 
@@ -104,9 +104,9 @@ test('risk badge and session count are shown for nodes', () => {
     document: { querySelectorAll: () => [] },
     esc: (value) => String(value ?? ''),
   };
-  vm.runInNewContext(renderRowsSource + '; renderRows();', context);
+  vm.runInNewContext('let nodePage = 1; const pendingFav = new Map(); const pendingDelete = new Set();' + renderRowsSource + '; renderRows();', context);
   assert.match(elements['node-rows'].innerHTML, /risky\.example/);
   assert.doesNotMatch(elements['node-rows'].innerHTML, /safe\.example/);
   assert.match(elements['node-rows'].innerHTML, /高风险/);
-  assert.match(elements['node-rows'].innerHTML, /42 人在用/);
+  assert.match(elements['node-rows'].innerHTML, /42 VPN会话/);
 });

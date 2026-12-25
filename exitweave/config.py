@@ -92,3 +92,15 @@ IP_BIN = os.environ.get("EXITWEAVE_IP_BIN", "ip")
 
 # 确保必要目录存在
 DATA_DIR.mkdir(parents=True, exist_ok=True)
+
+
+# ── 多出口槽位 ------------------------------------------------
+MAX_SLOTS = 10
+
+def slot_interface(slot: int) -> str:
+    """Slot 1 keeps the legacy interface; other slots get tun1..tun9."""
+    return PROXY_INTERFACE if slot == 1 else f"tun{slot - 1}"
+
+def slot_socks_port(slot: int) -> int:
+    """Slot 1 keeps 20000; slots 2-10 use 21002-21010."""
+    return PROXY_BASE_PORT if slot == 1 else 21000 + slot
