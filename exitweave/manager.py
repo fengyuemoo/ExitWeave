@@ -135,6 +135,7 @@ class ExitWeaveManager:
             del self.events[50:]
 
     def start(self) -> None:
+        self._refresh_subscription_safely()
         threading.Thread(target=self.refresh, daemon=True).start()
         threading.Thread(target=self._refresh_loop, daemon=True).start()
         threading.Thread(target=self._tunnel_loop, daemon=True).start()

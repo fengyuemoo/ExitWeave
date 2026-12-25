@@ -15,7 +15,7 @@ from .web import SubscriptionHTTPServer, serve
 def main() -> int:
     token = config.ADMIN_TOKEN or secrets.token_urlsafe(32)
     manager = ExitWeaveManager()
-    subscription_server = SubscriptionHTTPServer(manager)
+    subscription_server = SubscriptionHTTPServer(manager, token)
     manager.subscription_server = subscription_server
     try:
         server = serve(manager, token)

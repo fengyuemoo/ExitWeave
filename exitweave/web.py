@@ -37,8 +37,9 @@ class ExitWeaveHTTPServer(ThreadingHTTPServer):
 
 class SubscriptionHTTPServer:
     """Small HTTPS-only endpoint for importing a private, tokenized subscription."""
-    def __init__(self, manager: ExitWeaveManager) -> None:
+    def __init__(self, manager: ExitWeaveManager, token: str = '') -> None:
         self.manager = manager
+        self.token = token
         self._lock = __import__('threading').RLock()
         self._server: ThreadingHTTPServer | None = None
 
@@ -53,7 +54,7 @@ class SubscriptionHTTPServer:
                 return
             manager = self.manager
 
-            class Handler(BaseHTTPRequestHandler):
+            class Handler(make_handler(manager, self.token)):
                 def log_message(self, fmt: str, *args: Any) -> None:
                     return
 
@@ -61,7 +62,7 @@ class SubscriptionHTTPServer:
                     path = urlsplit(self.path).path
                     prefix = '/sub/'
                     if not path.startswith(prefix):
-                        self.send_error(404)
+                        super().do_GET()
                         return
                     token = path[len(prefix):]
                     payload = manager.subscription(token) if token and '/' not in token else None
