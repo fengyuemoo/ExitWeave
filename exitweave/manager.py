@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import secrets
+import socket
 import threading
 import time
 from typing import Any
@@ -285,6 +287,83 @@ class ExitWeaveManager:
             self._event(f"测试节点 {node.get('hostname') or node_id}：{result['message']}")
         threading.Thread(target=run, daemon=True).start()
         return {"node_id": node_id, "testing": True}
+
+    def add_node(self, name: str, country: str, config_text: str) -> dict[str, Any]:
+        config_text = (config_text or '').strip()
+        if not config_text or len(config_text) > 200_000:
+            raise ValueError('请粘贴 OpenVPN 配置内容')
+        # Accept base64-encoded config as copied from VPNGate API too.
+        if 'remote ' not in config_text:
+            decoded = nodes.decode_config(config_text)
+            if 'remote ' in decoded:
+                config_text = decoded
+        host, port, proto = nodes.parse_remote(config_text)
+        if not host or not port:
+            # Plain IP / hostname copied from VPNGate site: look it up in the
+            # live VPNGate list and import its full config automatically.
+            term = config_text.split()[0].strip().strip(',')
+            # aimili-style address: domain/IP with optional :port, IPv6 [..]:port
+            addr, addr_port = term, 0
+            m = re.match(r'^\[(.+)\](?::(\d+))?$', term)
+            if m:
+                addr, addr_port = m.group(1), int(m.group(2) or 0)
+            elif term.count(':') == 1:
+                a, _, pp = term.partition(':')
+                if pp.isdigit():
+                    addr, addr_port = a, int(pp)
+            short = addr.split('.')[0] if addr.endswith('.opengw.net') else addr
+            pool_match = [n for n in self.nodes if short in (n.get('ip'), n.get('hostname'))]
+            for cand in (pool_match or ([] if addr_port else nodes.fetch_candidates())):
+                if short in (cand.get('ip'), cand.get('hostname'), cand.get('remote_host')) or addr in (cand.get('ip'), cand.get('hostname')):
+                    with self.lock:
+                        self._deleted_node_ids.discard(cand['id'])
+                        nodes.save_deleted_node_ids(self._deleted_node_ids)
+                        self.nodes = nodes.merge_node_pool(self.nodes, [cand])
+                        nodes.save_node_pool(self.nodes)
+                        pool = self.nodes
+                    self._event(f"手动添加节点 {cand.get('hostname')}（{cand.get('ip')}）")
+                    threading.Thread(target=self._classify, args=(pool,), daemon=True).start()
+                    return {'node_id': cand['id'], 'node_pool_size': len(pool)}
+            if addr_port:
+                # Not in official list: probe TCP, build config from a template
+                # node's generic SoftEther CA/cert, swapping remote/proto.
+                proto = 'udp'
+                try:
+                    with socket.create_connection((addr, addr_port), timeout=2):
+                        proto = 'tcp'
+                except OSError:
+                    pass
+                template = next((n.get('config','') for n in self.nodes if n.get('config')), '')
+                if not template:
+                    raise ValueError('暂无配置模板，请先刷新节点')
+                cfg = re.sub(r'(?m)^proto\s+\w+', f'proto {proto}', template)
+                cfg = re.sub(r'(?m)^remote\s+\S+\s+\d+', f'remote {addr} {addr_port}', cfg)
+                return self.add_node(name or short, country, cfg)
+            raise ValueError('找不到这个节点：opengw 域名可省略端口，其他地址请带端口，如 1.2.3.4:1194')
+        hostname = (name or '').strip() or host
+        node = {
+            'id': f"manual_{host}_{port}_{proto}", 'hostname': hostname,
+            'ip': host, 'remote_host': host, 'remote_port': port, 'proto': proto,
+            'score': 0, 'ping': 0, 'speed': 0, 'num_vpn_sessions': 0,
+            'uptime': 0, 'total_users': 0, 'total_traffic': 0, 'log_type': '',
+            'operator': '手动添加', 'message': '',
+            'country': (country or '').strip(), 'country_short': '',
+            'config': config_text, 'ip_type': 'unknown', 'ip_type_reason': 'not_checked',
+            'ip_type_confidence': 'low', 'ip_type_sources': [],
+            'is_proxy': False, 'is_vpn': False, 'is_tor': False,
+            'is_datacenter': False, 'is_mobile': False, 'is_hosting': False,
+            'risk_score': None, 'company_type': '', 'abuse_type': '',
+            'risk_level': 'unknown', 'risk_reasons': [], 'manual': True,
+        }
+        with self.lock:
+            self._deleted_node_ids.discard(node['id'])
+            nodes.save_deleted_node_ids(self._deleted_node_ids)
+            self.nodes = nodes.merge_node_pool(self.nodes, [node])
+            nodes.save_node_pool(self.nodes)
+            pool = self.nodes
+        self._event(f"手动添加节点 {hostname}（{host}:{port}/{proto}）")
+        threading.Thread(target=self._classify, args=(pool,), daemon=True).start()
+        return {'node_id': node['id'], 'node_pool_size': len(pool)}
 
     def delete_node(self, node_id: str) -> dict[str, Any]:
         with self.lock:

@@ -567,6 +567,8 @@ $('token-form').onsubmit = async (event) => {
   }
 };
 
+$('add-node-button').onclick = () => $('add-node-dialog').showModal();
+$('add-node-save').onclick = addNode;
 $('refresh-button').onclick = async () => {
   const action = beginAction('refresh');
   if (!action) return;
@@ -666,6 +668,21 @@ async function testNode(nodeId) {
     state.testingNodeId = null;
     note('测试失败：' + error.message, true);
     renderRows();
+  }
+}
+
+async function addNode() {
+  try {
+    await post('/api/add-node', {
+      name: $('add-node-name').value, country: $('add-node-country').value,
+      config: $('add-node-config').value,
+    });
+    $('add-node-dialog').close();
+    $('add-node-config').value = '';
+    note('节点已添加');
+    await refresh();
+  } catch (error) {
+    note('添加失败：' + error.message, true);
   }
 }
 

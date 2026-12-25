@@ -174,6 +174,8 @@ def make_handler(manager: ExitWeaveManager, token: str) -> type[BaseHTTPRequestH
                 if path == "/api/refresh":
                     manager.refresh()
                     result: dict[str, Any] = {"ok": True}
+                elif path == "/api/add-node":
+                    result = {"ok": True, **manager.add_node(str(body.get("name", "")), str(body.get("country", "")), str(body.get("config", "")))}
                 elif path == "/api/delete-node":
                     result = {"ok": True, **manager.delete_node(str(body.get("node_id", "")))}
                 elif path == "/api/test-node":
