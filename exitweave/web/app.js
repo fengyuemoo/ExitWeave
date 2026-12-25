@@ -670,7 +670,6 @@ async function testNode(nodeId) {
 }
 
 async function deleteNode(nodeId) {
-  if (!confirm('删除该节点？刷新后也不会再出现。')) return;
   try {
     await post('/api/delete-node', { node_id: nodeId });
     note('节点已删除');
