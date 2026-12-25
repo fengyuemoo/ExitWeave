@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import secrets
+import socket
 import ssl
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -19,6 +20,19 @@ WEB_DIR = Path(__file__).resolve().parent / "web"
 class ExitWeaveHTTPServer(ThreadingHTTPServer):
     daemon_threads = True
     allow_reuse_address = True
+
+    def __init__(self, server_address, handler):
+        if ':' in server_address[0]:
+            self.address_family = socket.AF_INET6
+        super().__init__(server_address, handler)
+
+    def server_bind(self):
+        if self.address_family == socket.AF_INET6:
+            try:
+                self.socket.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 0)
+            except (AttributeError, OSError):
+                pass
+        super().server_bind()
 
 
 class SubscriptionHTTPServer:
@@ -62,7 +76,7 @@ class SubscriptionHTTPServer:
                     self.end_headers()
                     self.wfile.write(body)
 
-            server = ThreadingHTTPServer(('0.0.0.0', config.SUBSCRIPTION_PORT), Handler)
+            server = ExitWeaveHTTPServer(('::', config.SUBSCRIPTION_PORT), Handler)
             server.daemon_threads = True
             try:
                 cert, key = self.manager.protocols.certificate_paths(settings['domain'])

@@ -101,7 +101,7 @@ for line in lines:
 token = values.get("EXITWEAVE_ADMIN_TOKEN", "") or secrets.token_urlsafe(32)
 host = values.get("EXITWEAVE_UI_HOST", "127.0.0.1")
 if host in ("127.0.0.1", "localhost", ""):
-    host = "0.0.0.0"
+    host = "::"
 panel_domain = sys.argv[2].strip().lower().rstrip('.')
 updates = {"EXITWEAVE_ADMIN_TOKEN": token, "EXITWEAVE_UI_HOST": host,
            "EXITWEAVE_PANEL_DOMAIN": panel_domain}

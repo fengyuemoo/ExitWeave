@@ -25,7 +25,7 @@ ExitWeave 是一个 Linux VPS 项目。它读取 VPNGate 节点目录，尝试�
 
     curl -fsSL https://raw.githubusercontent.com/fengyuemoo/ExitWeave/main/install.sh -o exitweave-install.sh && sudo bash exitweave-install.sh
 
-安装脚本会将面板绑定到 `0.0.0.0:8787`，并在部署结束时显示管理地址和随机管理令牌。请先在 VPS 服务商的防火墙、安全组或网络访问控制中允许 TCP `8787` 入站，来源建议限制为你当前的公网 IP（IPv4 使用 `你的公网IP/32`），避免向所有地址开放。之后在浏览器打开安装脚本输出的地址并输入令牌。
+安装脚本会将面板绑定到 `*:8787`，并在部署结束时显示管理地址和随机管理令牌。请先在 VPS 服务商的防火墙、安全组或网络访问控制中允许 TCP `8787` 入站，来源建议限制为你当前的公网 IP（IPv4 使用 `你的公网IP/32`），避免向所有地址开放。之后在浏览器打开安装脚本输出的地址并输入令牌。
 
 要使用 SOCKS5，在面板“设置 → 远程代理”打开远程访问，填写 VPS 公网 IP 或域名并保存。来源 IP 限制默认关闭，可在高级设置打开。保存后当前隧道会断开，需要重新连接节点。还需在 VPS 服务商防火墙允许 TCP 20000。建议把防火墙来源限制为你自己的公网 IP。面板不会替你修改 Lightsail 防火墙。
 
@@ -127,3 +127,5 @@ SOCKS5 和 sing-box 的代理出站会绑定到 tun0，并限制 SOCKS5 目标�
 OpenVPN 自动重连可能关闭并重建同名 tun0。ExitWeave 会将重连期间的隧道标记为连接中，保留活动协议凭据，并在新一轮握手完成后由后台恢复 sing-box，不需要保持面板打开。恢复会中断已有协议连接，客户端需重连。协议启动失败会在事件日志中提示，并间隔至少 5 秒重试。普通 TLS 密钥更新不会触发该恢复流程。
 
 
+
+> AAAA note: panel listens dual-stack; if your proxy node IPv6 egress is broken, remove AAAA or add direct rule for panel domain.
