@@ -110,3 +110,37 @@ test('risk badge and session count are shown for nodes', () => {
   assert.match(elements['node-rows'].innerHTML, /高风险/);
   assert.match(elements['node-rows'].innerHTML, /42 VPN会话/);
 });
+
+test('directory filters by selected slot settings and standby', () => {
+  const elements = {
+    'search-input': { value: '' }, 'type-filter': { value: 'all' },
+    'country-filter': { value: 'all' }, 'risk-filter': { value: 'all' },
+    'list-count': { textContent: '' }, 'node-rows': { innerHTML: '' },
+  };
+  const context = {
+    state: {
+      selectedSlot: 2,
+      nodes: [
+        { id: 'jp', country: '日本', country_short: 'JP', hostname: 'jp.example', ip: '192.0.2.1', ip_type: 'residential' },
+        { id: 'kr', country: '韩国', country_short: 'KR', hostname: 'kr.example', ip: '192.0.2.2', ip_type: 'hosting' },
+      ],
+      data: { exit: null, platform_supported: true, standby_target: 3,
+        standby_by_slot: { '1': ['jp'], '2': ['kr'] },
+        slots: [
+          { slot: 1, enabled: true, exit: null, settings: { mode: 'fixed_region', force_country: 'JP', ip_type: 'all' } },
+          { slot: 2, enabled: true, exit: null, settings: { mode: 'fixed_region', force_country: 'KR', ip_type: 'all' } },
+        ] },
+      pendingAction: null,
+    },
+    labels: { residential: '家宽住宅', hosting: '机房', unknown: '未知' },
+    riskLabels: { low: '低风险', medium: '中风险', high: '高风险', unknown: '风险未知' },
+    $: (id) => elements[id],
+    document: { querySelectorAll: () => [] },
+    esc: (value) => String(value ?? ''),
+  };
+  vm.runInNewContext('let nodePage = 1; const pendingFav = new Map(); const pendingDelete = new Set();' + renderRowsSource + '; renderRows();', context);
+  assert.match(elements['node-rows'].innerHTML, /kr\.example/);
+  assert.doesNotMatch(elements['node-rows'].innerHTML, /jp\.example/);
+  assert.match(elements['node-rows'].innerHTML, /standby-node-row/);
+  assert.match(elements['list-count'].textContent, /槽位 2 目录/);
+});

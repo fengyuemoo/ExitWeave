@@ -1,4 +1,5 @@
 import base64
+import json
 import tempfile
 import unittest
 from pathlib import Path
@@ -71,7 +72,7 @@ class MultiSlotTests(unittest.TestCase):
         # sing-box got one user per enabled slot
         self.assertEqual([s['slot'] for s in manager._started_slots], [1, 2, 3])
 
-    def test_subscription_one_vless_per_connected_slot(self):
+    def test_subscription_four_protocols_per_connected_slot_no_slot_name(self):
         manager = self.manager
         manager.set_enabled_slots(2)
         manager.connect('node1')
@@ -79,16 +80,79 @@ class MultiSlotTests(unittest.TestCase):
         token = manager.slots[0].exit['subscription_token']
         decoded = base64.b64decode(manager.subscription(token)).decode()
         lines = decoded.splitlines()
-        self.assertEqual(len(lines), 2)
-        self.assertTrue(all(line.startswith('vless://') for line in lines))
-        self.assertIn('槽位1', unquote(lines[0]))
-        self.assertIn('槽位2', unquote(lines[1]))
-        self.assertIn('日本', unquote(lines[0]))
-        self.assertNotEqual(lines[0].split('@')[0], lines[1].split('@')[0])
-        # disconnecting slot 2 leaves slot 1 in the subscription
+        self.assertEqual(len(lines), 8)
+        for group in (lines[:4], lines[4:]):
+            self.assertTrue(group[0].startswith('vless://'))
+            self.assertTrue(group[1].startswith('vmess://'))
+            self.assertTrue(group[2].startswith('trojan://'))
+            self.assertTrue(group[3].startswith('socks5://'))
+        self.assertNotIn('槽位', unquote(decoded))
+        self.assertIn('日本 192.0.2.1-VLESS', unquote(lines[0]))
+        self.assertIn('日本 192.0.2.2-SOCKS5', unquote(lines[7]))
+        vmess = json.loads(base64.b64decode(lines[1][len('vmess://'):]))
+        self.assertEqual(vmess['ps'], '日本 192.0.2.1-VMess')
+        self.assertNotEqual(lines[0].split('@')[0], lines[4].split('@')[0])
         manager.disconnect(slot=2)
         lines = base64.b64decode(manager.subscription(token)).decode().splitlines()
-        self.assertEqual(len(lines), 1)
+        self.assertEqual(len(lines), 4)
+        self.assertIsNotNone(manager.slots[0].exit)
+        self.assertIsNone(manager.slots[1].exit)
+
+    def test_per_slot_settings_persist_and_enforce_independently(self):
+        manager = self.manager
+        manager.set_enabled_slots(2)
+        manager.set_routing('fixed_region', 'JP', 'all', slot=1)
+        manager.set_routing('fixed_region', 'KR', 'hosting', slot=2,
+                            residential_only=True)
+        jp = {'id': 'jp', 'country_short': 'JP', 'ip_type': 'residential',
+              'ip_type_confidence': 'high', 'risk_level': 'low', 'config': 'c'}
+        kr_hosting = {'id': 'kr', 'country_short': 'KR', 'ip_type': 'hosting',
+                      'ip_type_confidence': 'high', 'risk_level': 'low', 'config': 'c'}
+        self.assertTrue(manager._slot_allows(jp, manager.slots[0]))
+        self.assertFalse(manager._slot_allows(jp, manager.slots[1]))
+        self.assertFalse(manager._slot_allows(kr_hosting, manager.slots[1]))  # residential_only
+        manager.set_residential_only(False, slot=2)
+        self.assertTrue(manager._slot_allows(kr_hosting, manager.slots[1]))
+        self.assertFalse(manager._slot_allows(kr_hosting, manager.slots[0]))
+        # standby eligibility is per slot
+        self.assertTrue(manager._standby_ok(jp, slot=1))
+        self.assertFalse(manager._standby_ok(jp, slot=2))
+        self.assertTrue(manager._standby_ok(kr_hosting, slot=2))
+        # persisted in slots.json and reloaded
+        saved = json.loads((self.data_dir / 'slots.json').read_text())
+        self.assertEqual(saved['slot_settings']['1']['force_country'], 'JP')
+        self.assertEqual(saved['slot_settings']['2']['force_country'], 'KR')
+        reloaded = ExitWeaveManager()
+        self.assertEqual(reloaded.slots[0].settings['force_country'], 'JP')
+        self.assertEqual(reloaded.slots[1].settings['ip_type'], 'hosting')
+        snapshot = manager.snapshot()
+        self.assertEqual(snapshot['slot_settings']['2']['force_country'], 'KR')
+        self.assertEqual(snapshot['slots'][1]['settings']['mode'], 'fixed_region')
+        self.assertIn('standby_by_slot', snapshot)
+
+    def test_legacy_global_routing_migrates_to_slot1(self):
+        (self.data_dir / 'routing.json').write_text(json.dumps({
+            'mode': 'fixed_region', 'force_country': 'JP', 'ip_type': 'residential',
+            'favorite_node_ids': ['fav1']}))
+        (self.data_dir / 'slots.json').write_text(json.dumps({'enabled_slots': 3}))
+        manager = ExitWeaveManager()
+        self.assertEqual(manager.enabled_slots, 3)
+        self.assertEqual(manager.slots[0].settings['mode'], 'fixed_region')
+        self.assertEqual(manager.slots[0].settings['force_country'], 'JP')
+        self.assertEqual(manager.slots[1].settings['mode'], 'auto')
+        self.assertEqual(manager.routing['favorite_node_ids'], ['fav1'])
+
+    def test_routing_change_disconnects_only_that_slot(self):
+        manager = self.manager
+        manager.set_enabled_slots(2)
+        manager.connect('node1')
+        manager.connect('node2')
+        manager.nodes = [
+            {'id': 'node1', 'country_short': 'JP', 'ip_type': 'residential',
+             'ip_type_confidence': 'high', 'risk_level': 'low', 'config': 'c'},
+            {'id': 'node2', 'country_short': 'JP', 'ip_type': 'residential',
+             'ip_type_confidence': 'high', 'risk_level': 'low', 'config': 'c'}]
+        manager.set_routing('fixed_region', 'KR', 'all', slot=2)
         self.assertIsNotNone(manager.slots[0].exit)
         self.assertIsNone(manager.slots[1].exit)
 

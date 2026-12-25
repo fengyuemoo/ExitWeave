@@ -184,7 +184,7 @@ def make_handler(manager: ExitWeaveManager, token: str) -> type[BaseHTTPRequestH
                 elif path == "/api/add-node":
                     result = {"ok": True, **manager.add_node(str(body.get("name", "")), str(body.get("country", "")), str(body.get("config", "")))}
                 elif path == "/api/routing":
-                    result = {"ok": True, "routing": manager.set_routing(str(body.get("mode", "auto")), str(body.get("force_country", "")), str(body.get("ip_type", "all")))}
+                    result = {"ok": True, "routing": manager.set_routing(str(body.get("mode", "auto")), str(body.get("force_country", "")), str(body.get("ip_type", "all")), slot=(int(body['slot']) if body.get('slot') else None), residential_only=(body['residential_only'] if isinstance(body.get('residential_only'), bool) else None))}
                 elif path == "/api/favorite":
                     result = {"ok": True, **manager.toggle_favorite(str(body.get("node_id", "")))}
                 elif path == "/api/delete-node":
@@ -196,7 +196,7 @@ def make_handler(manager: ExitWeaveManager, token: str) -> type[BaseHTTPRequestH
                 elif path == "/api/settings":
                     if not isinstance(body.get("residential_only"), bool):
                         raise ValueError("residential_only 必须为布尔值")
-                    manager.set_residential_only(body["residential_only"])
+                    manager.set_residential_only(body["residential_only"], slot=(int(body['slot']) if body.get('slot') else None))
                     result = {"ok": True}
                 elif path == '/api/proxy/settings':
                     result = {'ok': True, 'proxy_settings': manager.set_proxy_settings(

@@ -6,6 +6,7 @@ const state = {
   dialogOpener: null,
   pendingAction: null,
   credentialData: null,
+  selectedSlot: Number(sessionStorage.getItem('exitweave-selected-slot')) || 1,
   connectionRequest: readConnectionRequest(),
 };
 
@@ -142,7 +143,23 @@ function esc(value) {
   }[character]));
 }
 
+function slotSettings(data, slot) {
+  const entry = (data?.slots || []).find((x) => x.slot === slot);
+  return entry?.settings || data?.slot_settings?.[String(slot)]
+    || (slot === 1 ? data?.routing : null) || {};
+}
+function selectSlot(slot) {
+  state.selectedSlot = slot;
+  sessionStorage.setItem('exitweave-selected-slot', String(slot));
+  nodePage = 1;
+  if (state.data) {
+    $('residential-toggle').checked = !!slotSettings(state.data, slot).residential_only;
+    renderSlots(state.data);
+  }
+  renderRows();
+}
 let nodePage = 1;
+const pendingSlotSettings = new Map();
 const pendingFav = new Map(); const pendingDelete = new Set();
 function renderRows() {
   if (state.data) {
@@ -164,25 +181,31 @@ function renderRows() {
   const fav = state.favOnly ? 'fav' : 'all';
   const activeNodeIds = new Set((state.data?.slots || []).filter((x) => x.exit).map((x) => x.exit.node_id));
   const activeNodeId = state.data?.exit?.node_id;
-  const routing = state.data?.routing || {};
+  const selectedSlot = state.selectedSlot || 1;
+  const slotEntry = (state.data?.slots || []).find((x) => x.slot === selectedSlot);
+  const routing = slotEntry?.settings || state.data?.slot_settings?.[String(selectedSlot)]
+    || (selectedSlot === 1 ? state.data?.routing : null) || {};
+  const favorites = state.data?.favorite_node_ids || state.data?.routing?.favorite_node_ids || [];
+  const standbyIds = state.data?.standby_by_slot?.[String(selectedSlot)]
+    || slotEntry?.standby_node_ids || state.data?.standby_node_ids || [];
   const routingAllows = (node) => {
     if (routing.ip_type === 'residential' && !(node.ip_type === 'residential' || node.ip_type === 'mobile')) return false;
     if (routing.ip_type === 'hosting' && node.ip_type !== 'hosting') return false;
-    if (routing.mode === 'favorites') return (routing.favorite_node_ids || []).includes(node.id);
+    if (routing.mode === 'favorites') return favorites.includes(node.id);
     if (routing.mode === 'fixed_region' && routing.force_country) return node.country_short === routing.force_country || node.country === routing.force_country;
     if (routing.mode === 'fixed_ip' && routing.fixed_node_id) return node.id === routing.fixed_node_id;
     return true;
   };
   const list = state.nodes.filter((node) => (
     routingAllows(node)
-    && (!state.data?.residential_only || node.ip_type === 'residential')
+    && (!routing.residential_only || node.ip_type === 'residential')
     && (type === 'all' || node.ip_type === type)
     && (country === 'all' || node.country_short === country)
     && (risk === 'all' || (node.risk_level || 'unknown') === risk)
-    && (fav === 'all' || (fav === 'fav') === (state.data?.routing?.favorite_node_ids || []).includes(node.id))
+    && (fav === 'all' || (fav === 'fav') === favorites.includes(node.id))
     && [node.hostname, node.country, node.ip].join(' ').toLowerCase().includes(query)
-  )).sort((left, right) => (Number(activeNodeIds.has(right.id)) - Number(activeNodeIds.has(left.id))) || (Number((state.data.standby_node_ids || []).includes(right.id)) - Number((state.data.standby_node_ids || []).includes(left.id))));
-  $('list-count').textContent = list.length + ' / ' + state.nodes.length + ' 个节点 · 预备 ' + (state.data.standby_node_ids || []).length + '/' + (state.data.standby_target || 3);
+  )).sort((left, right) => (Number(activeNodeIds.has(right.id)) - Number(activeNodeIds.has(left.id))) || (Number(standbyIds.includes(right.id)) - Number(standbyIds.includes(left.id))));
+  $('list-count').textContent = '槽位 ' + selectedSlot + ' 目录 · ' + list.length + ' / ' + state.nodes.length + ' 个节点 · 预备 ' + standbyIds.length + '/' + (state.data?.standby_target || 3);
   const pageSize = 20;
   const pageCount = Math.max(1, Math.ceil(list.length / pageSize));
   if (nodePage > pageCount) nodePage = pageCount;
@@ -197,7 +220,7 @@ function renderRows() {
     if (next) next.onclick = () => { nodePage += 1; renderRows(); };
   }
   $('node-rows').innerHTML = pageList.length ? pageList.map((node) => (
-    '<tr' + (activeNodeIds.has(node.id) ? ' class="active-node-row"' : ((state.data.standby_node_ids || []).includes(node.id) ? ' class="standby-node-row"' : '')) + '><td><b>'
+    '<tr' + (activeNodeIds.has(node.id) ? ' class="active-node-row"' : (standbyIds.includes(node.id) ? ' class="standby-node-row"' : '')) + '><td><b>'
     + esc(node.country || '未知地区') + '</b><small>' + esc(node.hostname)
     + '</small></td><td><code>' + esc(node.ip)
     + '</code></td><td><span class="type ' + esc(node.ip_type || 'unknown') + '">'
@@ -210,7 +233,7 @@ function renderRows() {
     + '</span></td><td>'
     + (node.ping > 0 ? Math.round(node.ping) + ' ms' : '—') + '</td><td>'
     + ((node.speed || 0) >= 1e6 ? Math.round(node.speed / 1e6) + ' Mbps' : '—')
-    + '</td><td>' + ((state.data.standby_node_ids || []).includes(node.id) ? '<button class="button secondary small standby-badge" disabled>预备</button> ' : '') + '<button class="button secondary small test-node" data-id="'
+    + '</td><td>' + (standbyIds.includes(node.id) ? '<button class="button secondary small standby-badge" disabled>预备</button> ' : '') + '<button class="button secondary small test-node" data-id="'
     + esc(node.id) + '" ' + (state.testingNodeId ? 'disabled' : '')
     + '>' + (state.testingNodeId === node.id ? '测试中…'
       : state.testResults?.[node.id] === true ? '✓ 可用'
@@ -220,7 +243,7 @@ function renderRows() {
       || state.connectionRequest || state.data?.connection_task?.running) ? 'disabled' : '')
     + '>' + (state.pendingAction?.type === 'connect' && state.pendingAction.nodeId === node.id
       ? '正在连接…' : activeNodeIds.has(node.id) ? '已连接' : '连接') + '</button> '
-    + '<button class="button secondary small fav-node' + ((state.data?.routing?.favorite_node_ids||[]).includes(node.id) ? ' faved' : '') + '" data-id="' + esc(node.id) + '">' + ((state.data?.routing?.favorite_node_ids||[]).includes(node.id) ? '★ 收藏' : '☆ 收藏') + '</button> '
+    + '<button class="button secondary small fav-node' + (favorites.includes(node.id) ? ' faved' : '') + '" data-id="' + esc(node.id) + '">' + (favorites.includes(node.id) ? '★ 收藏' : '☆ 收藏') + '</button> '
     + '<button class="button secondary small delete-node" data-id="'
     + esc(node.id) + '">删除</button></td></tr>'
   )).join('') : '<tr><td colspan="6" class="loading">没有符合条件的节点</td></tr>';
@@ -235,7 +258,8 @@ function renderRows() {
   });
   document.querySelectorAll('.fav-node').forEach((button) => {
     button.onclick = async () => {
-      const favs = state.data.routing.favorite_node_ids || (state.data.routing.favorite_node_ids = []);
+      const favs = state.data.favorite_node_ids || (state.data.favorite_node_ids = []);
+      if (state.data.routing) state.data.routing.favorite_node_ids = favs;
       const i = favs.indexOf(button.dataset.id);
       if (i >= 0) favs.splice(i, 1); else favs.push(button.dataset.id);
       pendingFav.set(button.dataset.id, i < 0);
@@ -418,11 +442,21 @@ function render(data) {
   }
   state.data = data;
   if (pendingDelete.size) data.nodes = (data.nodes || []).filter((n) => !pendingDelete.has(n.id));
-  if (pendingFav.size && data.routing) {
-    const favs = new Set(data.routing.favorite_node_ids || []);
+  if (pendingFav.size) {
+    const favs = new Set(data.favorite_node_ids || data.routing?.favorite_node_ids || []);
     pendingFav.forEach((on, id) => { if (on) favs.add(id); else favs.delete(id); });
-    data.routing.favorite_node_ids = [...favs];
+    data.favorite_node_ids = [...favs];
+    if (data.routing) data.routing.favorite_node_ids = data.favorite_node_ids;
   }
+  if (pendingSlotSettings.size) {
+    data.slot_settings = data.slot_settings || {};
+    pendingSlotSettings.forEach((settings, slot) => {
+      data.slot_settings[String(slot)] = {...data.slot_settings[String(slot)], ...settings};
+      const entry = (data.slots || []).find((x) => x.slot === slot);
+      if (entry) entry.settings = {...entry.settings, ...settings};
+    });
+  }
+  if (state.selectedSlot > (data.enabled_slots || 1)) state.selectedSlot = data.enabled_slots || 1;
   state.nodes = data.nodes || [];
   $('version').textContent = 'v' + (data.version || '');
   $('node-count').textContent = state.nodes.length;
@@ -431,7 +465,7 @@ function render(data) {
   $('source-label').textContent = data.source
     ? '来源：' + data.source + (data.source_stale ? ' · 数据可能已过期' : '') : '节点来源等待中';
   $('refresh-state').textContent = data.refreshing ? '正在刷新…' : '';
-  $('residential-toggle').checked = !!data.residential_only;
+  $('residential-toggle').checked = !!slotSettings(data, state.selectedSlot).residential_only;
   $('proxy-mode').textContent = data.proxy_settings?.remote_enabled ? '允许指定来源远程连接' : '仅服务器内部可用';
   const counts = Object.fromEntries(Object.keys(labels).map((key) => [
     key, state.nodes.filter((node) => node.ip_type === key).length,
@@ -573,9 +607,7 @@ async function connect(id) {
   if (state.connectionRequest) return;
   const action = beginAction('connect', id);
   if (!action) return;
-  const chosen = (typeof document !== 'undefined' && $('connect-slot')?.value) || 'auto';
-  const empty = (state.data?.slots || []).find((x) => x.enabled && !x.exit);
-  const slot = chosen === 'auto' ? (empty ? empty.slot : 1) : Number(chosen);
+  const slot = state.selectedSlot || 1;
   const pending = { node_id: id, slot, started_at: Date.now(), request_id: Date.now().toString(36) + '-'
     + Math.random().toString(36).slice(2) };
   state.connectionRequest = pending;
@@ -628,25 +660,56 @@ function renderRouting() {
 }
 document.querySelectorAll('#routing-cards button').forEach((b) => { b.onclick = () => { routingMode = b.dataset.mode; renderRouting(); }; });
 document.querySelectorAll('#routing-ip-cards button').forEach((b) => { b.onclick = () => { routingIpType = b.dataset.ip; renderRouting(); }; });
-$('open-routing-button').onclick = () => {
-  closeUtilityMenu();
-  const r = state.data?.routing || {};
+let routingSlot = 1;
+function loadRoutingSlot(slot) {
+  routingSlot = slot;
+  const r = slotSettings(state.data, slot);
   routingMode = r.mode || 'auto'; routingIpType = r.ip_type || 'all';
-  $('routing-current').textContent = state.data?.exit ? ('当前出口：' + (state.data.exit.country || '') + ' ' + (state.data.exit.ip || '')) : '当前出口：未连接';
+  $('routing-residential').checked = !!r.residential_only;
+  const entry = (state.data?.slots || []).find((x) => x.slot === slot);
+  $('routing-current').textContent = entry?.exit
+    ? ('槽位 ' + slot + ' 当前出口：' + (entry.exit.country || '') + ' ' + (entry.exit.ip || ''))
+    : '槽位 ' + slot + ' 当前出口：未连接';
   const counts = state.data?.country_counts || {};
   $('routing-country').innerHTML = Object.entries(counts).sort((a,b)=>b[1].count-a[1].count).map(([code,v]) => '<option value="' + code + '">' + v.country + ' (' + v.count + ')</option>').join('');
   if (r.force_country) $('routing-country').value = r.force_country;
   renderRouting();
+}
+$('routing-slot').onchange = (event) => loadRoutingSlot(Number(event.target.value));
+$('open-routing-button').onclick = () => {
+  closeUtilityMenu();
+  const enabled = state.data?.enabled_slots || 1;
+  $('routing-slot').innerHTML = Array.from({length: enabled}, (_, i) =>
+    '<option value="' + (i + 1) + '">槽位 ' + (i + 1) + '</option>').join('');
+  $('routing-slot').value = String(state.selectedSlot || 1);
+  loadRoutingSlot(state.selectedSlot || 1);
   $('routing-dialog').showModal();
 };
 $('routing-save').onclick = async () => {
-  const payload = {mode: routingMode, force_country: $('routing-country').value, ip_type: routingIpType};
-  if (state.data) state.data.routing = {...state.data.routing, ...payload,
-    fixed_node_id: routingMode === 'fixed_ip' ? (state.data.exit?.node_id || state.data.routing?.fixed_node_id || '') : state.data.routing?.fixed_node_id};
+  const slot = routingSlot;
+  const entry = (state.data?.slots || []).find((x) => x.slot === slot);
+  const payload = {slot, mode: routingMode, force_country: $('routing-country').value,
+    ip_type: routingIpType, residential_only: $('routing-residential').checked};
+  const optimistic = {...payload,
+    fixed_node_id: routingMode === 'fixed_ip'
+      ? (entry?.exit?.node_id || slotSettings(state.data, slot).fixed_node_id || '')
+      : slotSettings(state.data, slot).fixed_node_id};
+  pendingSlotSettings.set(slot, optimistic);
+  if (state.data) {
+    state.data.slot_settings = state.data.slot_settings || {};
+    state.data.slot_settings[String(slot)] = {...slotSettings(state.data, slot), ...optimistic};
+    if (entry) entry.settings = {...entry.settings, ...optimistic};
+    if (slot === 1 && state.data.routing) state.data.routing = {...state.data.routing, ...optimistic};
+  }
   nodePage = 1;
-  $('routing-dialog').close(); note('代理设置已保存'); renderRows();
-  try { await post('/api/routing', payload); refresh(); }
-  catch (e) { note('保存失败：' + e.message, true); refresh(); }
+  $('routing-dialog').close(); note('槽位 ' + slot + ' 代理设置已保存');
+  if (slot === state.selectedSlot) {
+    $('residential-toggle').checked = payload.residential_only;
+    renderRows();
+  }
+  try { await post('/api/routing', payload); await refresh(); }
+  catch (e) { note('保存失败：' + e.message, true); await refresh(); }
+  finally { pendingSlotSettings.delete(slot); }
 };
 $('add-node-button').onclick = () => $('add-node-dialog').showModal();
 $('add-node-save').onclick = addNode;
@@ -682,14 +745,22 @@ $('disconnect-button').onclick = async () => {
 };
 
 $('residential-toggle').onchange = async (event) => {
-  if (state.data) state.data.residential_only = event.target.checked;
+  const slot = state.selectedSlot || 1;
+  const checked = event.target.checked;
+  pendingSlotSettings.set(slot, {residential_only: checked});
+  if (state.data) {
+    state.data.slot_settings = state.data.slot_settings || {};
+    state.data.slot_settings[String(slot)] = {...slotSettings(state.data, slot), residential_only: checked};
+    const entry = (state.data.slots || []).find((x) => x.slot === slot);
+    if (entry) entry.settings = {...entry.settings, residential_only: checked};
+  }
   nodePage = 1; renderRows();
   try {
-    await post('/api/settings', { residential_only: event.target.checked });
-    refresh();
+    await post('/api/settings', { residential_only: checked, slot });
+    await refresh();
   } catch (error) {
-    note(error.message, true); refresh();
-  }
+    note(error.message, true); await refresh();
+  } finally { pendingSlotSettings.delete(slot); }
 };
 
 ['search-input', 'type-filter', 'country-filter', 'risk-filter'].forEach((id) => {
@@ -747,7 +818,7 @@ function renderProtocolLinks(credentials) {
   container.innerHTML = '<h3>客户端配置（按槽位）</h3>' + groups
     + '<div class="protocol-link-row subscription-row"><span>订阅链接</span><code>'
     + esc(credentials.subscription_url || '') + '</code><button id="subscription-copy" class="button secondary">复制</button></div>'
-    + '<p class="quiet">订阅里每槽位一条 VLESS 节点（名称含槽位/国家/IP）。</p>';
+    + '<p class="quiet">订阅里每已连接槽位含 VLESS/VMess/Trojan/SOCKS5 四条，名称为国家 IP-协议。</p>';
   container.classList.remove('hidden');
   container.querySelectorAll('.protocol-copy').forEach((button) => {
     button.onclick = () => {
@@ -982,16 +1053,29 @@ function renderSlots(data) {
   }
   if (!state.pendingSlots) select.value = String(enabled);
   const connectSelect = $('connect-slot');
-  const previous = connectSelect.value || 'auto';
-  connectSelect.innerHTML = '<option value="auto">自动（第一个空槽）</option>' + slots.map((s) =>
+  connectSelect.innerHTML = slots.map((s) =>
     '<option value="' + s.slot + '">槽位 ' + s.slot + (s.exit ? '（已连接，切换）' : '（空）') + '</option>').join('');
-  connectSelect.value = [...connectSelect.options].some((o) => o.value === previous) ? previous : 'auto';
+  connectSelect.value = String(state.selectedSlot || 1);
+  const tabs = $('slot-tabs');
+  if (tabs) {
+    tabs.innerHTML = slots.map((s) => '<button type="button" role="tab" class="slot-tab'
+      + (s.slot === state.selectedSlot ? ' active' : '') + '" data-slot="' + s.slot
+      + '" aria-selected="' + (s.slot === state.selectedSlot) + '">槽位 ' + s.slot
+      + '<small>' + esc(s.exit ? ((s.exit.country || '') + ' ' + (s.exit.ip || '')) : '空') + '</small></button>').join('');
+    tabs.querySelectorAll('.slot-tab').forEach((button) => {
+      button.onclick = () => selectSlot(Number(button.dataset.slot));
+    });
+  }
   $('slot-cards').innerHTML = slots.map((s) => {
     const exit = s.exit;
-    return '<div class="slot-card' + (exit ? ' connected' : '') + '"><span class="label">槽位 ' + s.slot
+    return '<div class="slot-card' + (exit ? ' connected' : '') + (s.slot === state.selectedSlot ? ' selected' : '') + '"><span class="label">槽位 ' + s.slot
       + ' · SOCKS5 ' + s.socks_port + '</span><b>' + esc(exit ? (exit.hostname || '已连接') : '未连接') + '</b>'
       + '<small>' + esc(exit ? ((exit.country || '') + ' ' + (exit.ip || '')) : '从节点列表连接，或选槽位后连接') + '</small>'
-      + '<small>状态：' + esc(exit ? s.status : '空闲') + '</small>'
+      + '<small>状态：' + esc(exit ? s.status : '空闲') + ' · 预备 ' + (s.standby_node_ids || []).length + '/3</small>'
+      + '<small>设置：' + esc(({auto:'自动',favorites:'仅收藏',fixed_ip:'固定IP',fixed_region:'固定地区'})[s.settings?.mode] || '自动')
+      + (s.settings?.force_country ? ' ' + esc(s.settings.force_country) : '')
+      + ' · ' + esc(({all:'所有IP',residential:'住宅IP',hosting:'机房IP'})[s.settings?.ip_type] || '所有IP')
+      + (s.settings?.residential_only ? ' · 仅家宽' : '') + '</small>'
       + (exit ? '<button class="button danger small slot-disconnect" data-slot="' + s.slot + '">断开槽位 ' + s.slot + '</button>' : '')
       + '</div>';
   }).join('');
@@ -1012,6 +1096,7 @@ async function disconnectSlot(slot) {
   catch (error) { note(error.message, true); refresh(); }
 }
 
+$('connect-slot').onchange = (event) => selectSlot(Number(event.target.value));
 $('enabled-slots').onchange = async (event) => {
   const count = Number(event.target.value);
   state.pendingSlots = count;

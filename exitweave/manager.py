@@ -37,18 +37,38 @@ class _Slot:
         self.egress_failures = 0
         self.egress_probe_at = 0.0
         self.protocol_generation: int | None = None
+        self.settings: dict[str, Any] = ExitWeaveManager._default_slot_settings()
 
 
 class ExitWeaveManager:
+    @staticmethod
+    def _default_slot_settings() -> dict[str, Any]:
+        return {'mode': 'auto', 'force_country': '', 'fixed_node_id': '',
+                'ip_type': 'all', 'residential_only': bool(config.RESIDENTIAL_ONLY)}
+
+    @classmethod
+    def _clean_slot_settings(cls, data: Any) -> dict[str, Any]:
+        data = data if isinstance(data, dict) else {}
+        settings = cls._default_slot_settings()
+        if data.get('mode') in ('auto', 'favorites', 'fixed_ip', 'fixed_region'):
+            settings['mode'] = data['mode']
+        if data.get('ip_type') in ('all', 'residential', 'hosting'):
+            settings['ip_type'] = data['ip_type']
+        settings['force_country'] = str(data.get('force_country') or '')
+        settings['fixed_node_id'] = str(data.get('fixed_node_id') or '')
+        if isinstance(data.get('residential_only'), bool):
+            settings['residential_only'] = data['residential_only']
+        return settings
+
     def __init__(self) -> None:
         self.lock = threading.RLock()
         self._connection_lock = threading.RLock()
         self.proxy_settings = ProxySettings(config.DATA_DIR / 'proxy-settings.json')
         self.slots = [_Slot(i) for i in range(1, config.MAX_SLOTS + 1)]
-        self.enabled_slots = self._load_enabled_slots()
+        self._favorite_node_ids: list[str] = []
+        self.enabled_slots = self._load_slot_state()
         self._deleted_node_ids = nodes.load_deleted_node_ids()
         self.nodes: list[dict[str, Any]] = [n for n in nodes.load_node_pool() if n.get('id') not in self._deleted_node_ids]
-        self.residential_only = config.RESIDENTIAL_ONLY
         self.refreshing = False
         self.last_refresh: float | None = None
         self.source = ""
@@ -75,14 +95,13 @@ class ExitWeaveManager:
         self._egress_fail_threshold = 2
         self._test_results: dict[str, dict[str, Any]] = {}
         self._testing_node_id: str | None = None
-        self._standby_ids: list[str] = []
+        self._standby_by_slot: dict[int, list[str]] = {i: [] for i in range(1, config.MAX_SLOTS + 1)}
         self._standby_at: dict[str, float] = {}
         self._standby_failed_at: dict[str, float] = {}
         self._standby_probing = False
-        self._standby_target = min(config.MAX_SLOTS, max(3, self.enabled_slots))
+        self._standby_target = 3  # per enabled slot, matching that slot's settings
         self._standby_ttl = 1800.0
         self._load_standby()
-        self.routing = self._load_routing()
         self._clear_access_file()
 
 
@@ -126,6 +145,42 @@ class ExitWeaveManager:
         self.slots[0].protocol_generation = value
 
     @property
+    def residential_only(self) -> bool:
+        return bool(self.slots[0].settings.get('residential_only'))
+
+    @residential_only.setter
+    def residential_only(self, value: bool) -> None:
+        self.slots[0].settings['residential_only'] = bool(value)
+
+    @property
+    def routing(self) -> dict[str, Any]:
+        # Legacy global view = slot 1 settings + shared favorites.
+        return {**self.slots[0].settings, 'favorite_node_ids': list(self._favorite_node_ids)}
+
+    @routing.setter
+    def routing(self, value: dict[str, Any]) -> None:
+        self.slots[0].settings = self._clean_slot_settings(value)
+        self._favorite_node_ids = [str(x) for x in value.get('favorite_node_ids', []) if x]
+
+    @property
+    def _standby_ids(self) -> list[str]:
+        seen: list[str] = []
+        for index in range(1, self.enabled_slots + 1):
+            for node_id in self._standby_by_slot.get(index, []):
+                if node_id not in seen:
+                    seen.append(node_id)
+        return seen
+
+    @_standby_ids.setter
+    def _standby_ids(self, value: list[str]) -> None:
+        self._standby_by_slot[1] = list(value)
+
+    def _slot_settings(self, slot: _Slot | int | None = None) -> dict[str, Any]:
+        if slot is None:
+            return self.slots[0].settings
+        return (slot if isinstance(slot, _Slot) else self._slot(slot)).settings
+
+    @property
     def _retained_protocol_credentials(self) -> dict[str, str] | None:
         return self._slot_credentials.get(1)
 
@@ -158,12 +213,46 @@ class ExitWeaveManager:
     def _slots_file(self):
         return config.DATA_DIR / 'slots.json'
 
-    def _load_enabled_slots(self) -> int:
+    def _load_slot_state(self) -> int:
         try:
-            value = int(json.loads(self._slots_file().read_text(encoding='utf-8')).get('enabled_slots', 1))
+            data = json.loads(self._slots_file().read_text(encoding='utf-8'))
+            if not isinstance(data, dict):
+                data = {}
+        except Exception:
+            data = {}
+        raw_settings = data.get('slot_settings')
+        if isinstance(raw_settings, dict) and raw_settings:
+            for raw_index, entry in raw_settings.items():
+                try:
+                    index = int(raw_index)
+                except (TypeError, ValueError):
+                    continue
+                if 1 <= index <= config.MAX_SLOTS:
+                    self.slots[index - 1].settings = self._clean_slot_settings(entry)
+        else:
+            # Migration: legacy global routing.json becomes slot 1 settings;
+            # other slots keep defaults. Favorites stay shared/global.
+            legacy = self._load_routing()
+            self.slots[0].settings = self._clean_slot_settings(legacy)
+            self._favorite_node_ids = legacy.get('favorite_node_ids', [])
+        if not self._favorite_node_ids:
+            self._favorite_node_ids = self._load_routing().get('favorite_node_ids', [])
+        try:
+            value = int(data.get('enabled_slots', 1))
         except Exception:
             value = 1
         return max(1, min(config.MAX_SLOTS, value))
+
+    def _save_slot_state(self) -> None:
+        try:
+            config.DATA_DIR.mkdir(parents=True, exist_ok=True)
+            payload = {'enabled_slots': self.enabled_slots,
+                       'slot_settings': {str(s.index): dict(s.settings) for s in self.slots}}
+            tmp = self._slots_file().with_suffix('.tmp')
+            tmp.write_text(json.dumps(payload, ensure_ascii=False), encoding='utf-8')
+            tmp.replace(self._slots_file())
+        except OSError:
+            pass
 
     def set_enabled_slots(self, count: int) -> dict[str, Any]:
         count = int(count)
@@ -175,14 +264,7 @@ class ExitWeaveManager:
                     self._disconnect_slot(slot)
             with self.lock:
                 self.enabled_slots = count
-                self._standby_target = min(config.MAX_SLOTS, max(3, count))
-                try:
-                    config.DATA_DIR.mkdir(parents=True, exist_ok=True)
-                    tmp = self._slots_file().with_suffix('.tmp')
-                    tmp.write_text(json.dumps({'enabled_slots': count}), encoding='utf-8')
-                    tmp.replace(self._slots_file())
-                except OSError:
-                    pass
+                self._save_slot_state()
             self._event(f'启用槽位数已设为 {count}')
             if self._connected_slots():
                 self._start_protocols_safely()
@@ -472,26 +554,47 @@ class ExitWeaveManager:
     def _load_standby(self) -> None:
         try:
             data = json.loads(self._standby_file().read_text(encoding='utf-8'))
-            self._standby_ids = [str(i) for i in data.get('ids', [])][:config.MAX_SLOTS]
-            self._standby_at = {str(k): float(v) for k, v in data.get('at', {}).items()}
         except Exception:
-            pass
+            return
+        by_slot = data.get('by_slot')
+        if isinstance(by_slot, dict):
+            for raw_index, ids in by_slot.items():
+                try:
+                    index = int(raw_index)
+                except (TypeError, ValueError):
+                    continue
+                if 1 <= index <= config.MAX_SLOTS and isinstance(ids, list):
+                    self._standby_by_slot[index] = [str(i) for i in ids][:self._standby_target]
+        elif isinstance(data.get('ids'), list):  # legacy shared pool -> slot 1
+            self._standby_by_slot[1] = [str(i) for i in data['ids']][:self._standby_target]
+        self._standby_at = {str(k): float(v) for k, v in (data.get('at') or {}).items()
+                            if isinstance(v, (int, float))}
 
     def _save_standby(self) -> None:
         try:
             config.DATA_DIR.mkdir(parents=True, exist_ok=True)
             tmp = self._standby_file().with_suffix('.tmp')
-            tmp.write_text(json.dumps({'ids': self._standby_ids, 'at': self._standby_at}), encoding='utf-8')
+            tmp.write_text(json.dumps({
+                'by_slot': {str(i): list(ids) for i, ids in self._standby_by_slot.items()},
+                'ids': self._standby_ids, 'at': self._standby_at}), encoding='utf-8')
             tmp.replace(self._standby_file())
         except Exception:
             pass
 
-    def _standby_ok(self, node: dict[str, Any]) -> bool:
-        if not node.get('config') or not self._routing_allows(node):
-            return False
-        if self.residential_only and not (node.get('ip_type') == 'residential' and node.get('risk_level') != 'high'):
+    def _standby_ok(self, node: dict[str, Any], slot: _Slot | int | None = None) -> bool:
+        if not node.get('config'):
             return False
         if any(s.exit and str(s.exit.get('node_id')) == str(node.get('id')) for s in self.slots):
+            return False
+        slots = [slot if isinstance(slot, _Slot) else self._slot(slot)] if slot is not None \
+            else list(self.slots[:self.enabled_slots])
+        return any(self._slot_allows(node, item) for item in slots)
+
+    def _slot_allows(self, node: dict[str, Any], slot: _Slot) -> bool:
+        if not self._routing_allows(node, slot):
+            return False
+        if slot.settings.get('residential_only') and not (
+                node.get('ip_type') == 'residential' and node.get('risk_level') != 'high'):
             return False
         return True
 
@@ -503,31 +606,51 @@ class ExitWeaveManager:
                 self._event(f'预备节点维护失败：{exc}')
 
     def _maintain_standby(self) -> None:
+        """Keep 3 pre-tested standby nodes per enabled slot, each matching
+        that slot's own routing/residential settings."""
         now = time.time()
         with self.lock:
             by_id = {str(n.get('id')): n for n in self.nodes}
-            self._standby_ids = [i for i in self._standby_ids
-                                 if i in by_id and self._standby_ok(by_id[i])
-                                 and now - self._standby_at.get(i, 0) < self._standby_ttl]
+            for slot in self.slots:
+                self._standby_by_slot[slot.index] = [
+                    i for i in self._standby_by_slot.get(slot.index, [])
+                    if i in by_id and self._standby_ok(by_id[i], slot)
+                    and now - self._standby_at.get(i, 0) < self._standby_ttl]
             if self._testing_node_id:
                 return
-            if len(self._standby_ids) >= self._standby_target:
-                oldest = min(self._standby_ids, key=lambda i: self._standby_at.get(i, 0))
-                if now - self._standby_at.get(oldest, 0) < self._standby_ttl * 0.8:
+            enabled = list(self.slots[:self.enabled_slots])
+            needy = [slot for slot in enabled
+                     if len(self._standby_by_slot[slot.index]) < self._standby_target]
+            retest: dict[str, Any] | None = None
+            if not needy:
+                # All full: retest the oldest standby before it expires.
+                oldest_id, oldest_at = None, None
+                for slot in enabled:
+                    for node_id in self._standby_by_slot[slot.index]:
+                        at = self._standby_at.get(node_id, 0)
+                        if oldest_at is None or at < oldest_at:
+                            oldest_id, oldest_at = node_id, at
+                if oldest_id is None or now - (oldest_at or 0) < self._standby_ttl * 0.8:
                     return
-                candidates = [dict(by_id[oldest])]
-                self._standby_probing = True
+                retest = dict(by_id[oldest_id])
+                candidates = [retest]
             else:
+                have = {i for slot in needy for i in self._standby_by_slot[slot.index]}
                 candidates = [dict(n) for n in self.nodes
-                              if str(n.get('id')) not in self._standby_ids
-                              and self._standby_ok(n)
+                              if str(n.get('id')) not in have
+                              and any(self._standby_ok(n, slot) for slot in needy)
                               and now - self._standby_failed_at.get(str(n.get('id')), 0) > 300]
                 candidates.sort(key=lambda n: n.get('ping') if isinstance(n.get('ping'), (int, float)) and n.get('ping') else 10**9)
-                self._standby_probing = True
+            self._standby_probing = True
         try:
             for candidate in candidates[:25]:
-                if self._stop.is_set() or len(self._standby_ids) >= self._standby_target:
+                if self._stop.is_set():
                     break
+                with self.lock:
+                    needy_now = [slot for slot in self.slots[:self.enabled_slots]
+                                 if len(self._standby_by_slot[slot.index]) < self._standby_target]
+                    if not needy_now and retest is None:
+                        break
                 try:
                     probe = self.tunnel.probe_node(candidate)
                     ok = bool(probe.get('ok'))
@@ -535,17 +658,23 @@ class ExitWeaveManager:
                     ok = False
                 with self.lock:
                     cid = str(candidate['id'])
-                    if ok and self._standby_ok(candidate):
-                        if cid not in self._standby_ids:
-                            self._standby_ids.append(cid)
+                    if ok:
                         self._standby_at[cid] = time.time()
                         self._test_results[cid] = {"available": True, "message": "预备节点，隧道与出站均正常"}
-                        self._event(f"预备节点就绪：{candidate.get('hostname') or cid}（{len(self._standby_ids)}/{self._standby_target}）")
+                        for slot in self.slots[:self.enabled_slots]:
+                            ids = self._standby_by_slot[slot.index]
+                            if cid not in ids and len(ids) < self._standby_target \
+                                    and self._standby_ok(candidate, slot):
+                                ids.append(cid)
+                                self._event(f"槽位 {slot.index} 预备节点就绪：{candidate.get('hostname') or cid}（{len(ids)}/{self._standby_target}）")
                     else:
                         self._standby_failed_at[cid] = time.time()
-                        if cid in self._standby_ids:
-                            self._standby_ids.remove(cid)
+                        for ids in self._standby_by_slot.values():
+                            if cid in ids:
+                                ids.remove(cid)
                     self._save_standby()
+                if retest is not None:
+                    break
         finally:
             with self.lock:
                 self._standby_probing = False
@@ -662,15 +791,19 @@ class ExitWeaveManager:
             if self._stop.is_set():
                 raise ValueError('服务正在停止')
             node = self._find_node(node_id)
-            if not self._routing_allows(node):
-                raise ValueError('当前路由模式不允许连接该节点')
             if slot is not None:
                 chosen = self._resolve_slot(slot)
+                if not self._slot_allows(node, chosen):
+                    raise ValueError(f'槽位 {chosen.index} 的设置不允许连接该节点')
             else:
                 targeted = {t.get('slot') for t in self._connection_requests.values()
                             if t.get('running')}
-                chosen = next((s for s in self.slots[:self.enabled_slots]
-                               if not s.exit and s.index not in targeted), self.slots[0])
+                empty = [item for item in self.slots[:self.enabled_slots]
+                         if not item.exit and item.index not in targeted]
+                chosen = next((item for item in empty if self._slot_allows(node, item)),
+                              empty[0] if empty else self.slots[0])
+                if not self._slot_allows(node, chosen):
+                    raise ValueError('当前槽位设置不允许连接该节点')
             task = {'id': request_id, 'node_id': node_id, 'slot': chosen.index,
                     'state': 'queued', 'running': True, 'restored': False,
                     'message': f'连接任务已接收（槽位 {chosen.index}）'}
@@ -757,58 +890,65 @@ class ExitWeaveManager:
         try:
             config.DATA_DIR.mkdir(parents=True, exist_ok=True)
             tmp = self._routing_file().with_suffix('.tmp')
-            tmp.write_text(json.dumps(self.routing, ensure_ascii=False), encoding='utf-8')
+            tmp.write_text(json.dumps(self.routing, ensure_ascii=False), encoding='utf-8')  # slot1+favorites
             tmp.replace(self._routing_file())
         except Exception:
             pass
 
-    def _routing_allows(self, node: dict[str, Any]) -> bool:
-        ip_type = self.routing.get('ip_type', 'all')
+    def _routing_allows(self, node: dict[str, Any], slot: _Slot | int | None = None) -> bool:
+        settings = self._slot_settings(slot)
+        ip_type = settings.get('ip_type', 'all')
         if ip_type == 'residential' and not (node.get('ip_type') in ('residential','mobile') and node.get('ip_type_confidence') in ('medium','high')):
             return False
         if ip_type == 'hosting' and node.get('ip_type') != 'hosting':
             return False
-        mode = self.routing.get('mode', 'auto')
+        mode = settings.get('mode', 'auto')
         if mode == 'favorites':
-            return str(node.get('id')) in self.routing.get('favorite_node_ids', [])
-        if mode == 'fixed_region' and self.routing.get('force_country'):
-            return str(node.get('country_short') or '').upper() == self.routing['force_country'].upper() or node.get('country') == self.routing['force_country']
-        if mode == 'fixed_ip' and self.routing.get('fixed_node_id'):
-            return str(node.get('id')) == self.routing['fixed_node_id']
+            return str(node.get('id')) in self._favorite_node_ids
+        if mode == 'fixed_region' and settings.get('force_country'):
+            return str(node.get('country_short') or '').upper() == settings['force_country'].upper() or node.get('country') == settings['force_country']
+        if mode == 'fixed_ip' and settings.get('fixed_node_id'):
+            return str(node.get('id')) == settings['fixed_node_id']
         return True
 
-    def set_routing(self, mode: str, force_country: str = '', ip_type: str = 'all') -> dict[str, Any]:
+    def set_routing(self, mode: str, force_country: str = '', ip_type: str = 'all',
+                    slot: int | None = None,
+                    residential_only: bool | None = None) -> dict[str, Any]:
         if mode not in ('auto','favorites','fixed_ip','fixed_region'):
             raise ValueError('无效的路由模式')
         if mode == 'fixed_region' and not force_country:
             raise ValueError('请选择要锁定的国家')
-        first = self._first_exit()
-        if mode == 'fixed_ip' and not (first and first.get('node_id')):
-            raise ValueError('启用固定 IP 前，请先连接一个要锁定的节点')
+        target = self._slot(slot)
+        if target.index > self.enabled_slots:
+            raise ValueError(f'槽位 {target.index} 未启用')
+        if mode == 'fixed_ip' and not (target.exit and target.exit.get('node_id')):
+            raise ValueError('启用固定 IP 前，请先在该槽位连接一个要锁定的节点')
         with self.lock:
-            self.routing['mode'] = mode
-            self.routing['ip_type'] = ip_type if ip_type in ('all','residential','hosting') else 'all'
-            self.routing['force_country'] = force_country if mode == 'fixed_region' else ''
+            target.settings['mode'] = mode
+            target.settings['ip_type'] = ip_type if ip_type in ('all','residential','hosting') else 'all'
+            target.settings['force_country'] = force_country if mode == 'fixed_region' else ''
             if mode == 'fixed_ip':
-                self.routing['fixed_node_id'] = str(first['node_id'])
+                target.settings['fixed_node_id'] = str(target.exit['node_id'])
+            if residential_only is not None:
+                target.settings['residential_only'] = bool(residential_only)
+            self._save_slot_state()
             self._save_routing()
-        self._event(f'路由模式已更新：{mode}')
+        self._event(f'槽位 {target.index} 路由模式已更新：{mode}')
         with self._connection_lock:
-            for slot in list(self.slots[:self.enabled_slots]):
-                if not slot.exit:
-                    continue
+            if target.exit:
                 try:
-                    node = self._find_node(str(slot.exit['node_id']))
+                    node = self._find_node(str(target.exit['node_id']))
                 except Exception:
-                    node = slot.exit
-                if not self._routing_allows(node):
-                    self._disconnect_slot(slot)
-                    self._event(f'槽位 {slot.index} 出口不符合新路由规则，已断开')
-        return dict(self.routing)
+                    node = target.exit
+                if not self._slot_allows(node, target):
+                    self._disconnect_slot(target)
+                    self._event(f'槽位 {target.index} 出口不符合该槽新设置，已断开')
+        return {**target.settings, 'slot': target.index,
+                'favorite_node_ids': list(self._favorite_node_ids)}
 
     def toggle_favorite(self, node_id: str) -> dict[str, Any]:
         with self.lock:
-            favs = self.routing.setdefault('favorite_node_ids', [])
+            favs = self._favorite_node_ids
             if node_id in favs:
                 favs.remove(node_id)
             else:
@@ -820,7 +960,8 @@ class ExitWeaveManager:
                       failed_node_id: str) -> tuple[bool, str]:
         """Retry the slot's previous exit, then fall back (standby first)."""
         last_error: Exception | None = None
-        for attempt in range(1, self._restore_attempts + 1):
+        attempts = self._restore_attempts if self._slot_allows(previous_node, slot) else 0
+        for attempt in range(1, attempts + 1):
             if self._stop.is_set():
                 break
             try:
@@ -834,7 +975,7 @@ class ExitWeaveManager:
             except Exception as exc:
                 last_error = exc
                 self._event(f'槽位 {slot.index} 恢复原出口第 {attempt} 次失败：{exc}')
-                if attempt < self._restore_attempts:
+                if attempt < attempts:
                     self._stop.wait(self._restore_delay)
         used = {str(s.exit.get('node_id')) for s in self.slots if s.exit}
         with self.lock:
@@ -842,9 +983,8 @@ class ExitWeaveManager:
                           if n.get('id') not in (failed_node_id, previous_node.get('id'))
                           and str(n.get('id')) not in used
                           and n.get('config')
-                          and self._routing_allows(n)
-                          and (not self.residential_only or (n.get('ip_type') == 'residential' and n.get('risk_level') != 'high'))]
-        standby = list(self._standby_ids)
+                          and self._slot_allows(n, slot)]
+        standby = list(self._standby_by_slot.get(slot.index, []))
         candidates.sort(key=lambda n: (0 if str(n.get('id')) in standby else 1, n.get('ping') if isinstance(n.get('ping'), (int, float)) else 10**9))
         for candidate in candidates[:self._fallback_limit]:
             if self._stop.is_set():
@@ -861,12 +1001,12 @@ class ExitWeaveManager:
                  slot: _Slot | None = None) -> dict[str, Any]:
         slot = slot or self.slots[0]
         node = node if node is not None else self.classify_one(node_id)
-        if self.residential_only and node.get("ip_type") != "residential":
-            raise ValueError("已开启仅家宽筛选，该节点类型不符合条件")
-        if self.residential_only and node.get("risk_level") == "high":
+        if slot.settings.get('residential_only') and node.get("ip_type") != "residential":
+            raise ValueError(f"槽位 {slot.index} 已开启仅家宽筛选，该节点类型不符合条件")
+        if slot.settings.get('residential_only') and node.get("risk_level") == "high":
             raise ValueError("该家宽节点风险过高，已被仅家宽筛选排除")
-        if not self._routing_allows(node):
-            raise ValueError("当前路由模式不允许连接该节点")
+        if not self._routing_allows(node, slot):
+            raise ValueError(f"槽位 {slot.index} 的路由模式不允许连接该节点")
         self._disconnect_slot(slot)
         hostname = str(node.get("hostname") or node_id)
         self._event(f"槽位 {slot.index} 正在连接 {hostname}")
@@ -1021,12 +1161,10 @@ class ExitWeaveManager:
             return ''
         country = exit_data.get('country') or exit_data.get('country_short') or ''
         ip = exit_data.get('ip') or ''
-        base = ' '.join(x for x in (str(country), str(ip)) if x)
-        slot = exit_data.get('slot')
-        return f'槽位{slot} {base}'.strip() if slot else base
+        return ' '.join(x for x in (str(country), str(ip)) if x)
 
     def subscription(self, token: str) -> str | None:
-        """One VLESS node per connected slot (not per protocol)."""
+        """VLESS+VMess+Trojan+SOCKS5 for every connected slot."""
         with self.lock:
             connected = self._connected_slots()
             if not connected:
@@ -1039,32 +1177,37 @@ class ExitWeaveManager:
                 return None
             links = []
             for slot in connected:
+                data = slot.exit or {}
+                socks = {'remote_enabled': True,
+                         'username': str(data.get('username', '')),
+                         'password': str(data.get('password', '')),
+                         'port': str(slot.socks_port)}
                 slot_links = self.protocols.links(
-                    str(protocol['domain']), None, self._node_label(slot.exit),
+                    str(protocol['domain']), socks, self._node_label(data),
                     credentials=self._slot_credentials.get(slot.index))
-                links.append(slot_links['vless'])
+                links.extend(slot_links[kind] for kind in
+                             ('vless', 'vmess', 'trojan', 'socks5') if kind in slot_links)
             return subscription_from_links(links)
 
-    def set_residential_only(self, enabled: bool) -> None:
+    def set_residential_only(self, enabled: bool, slot: int | None = None) -> None:
+        target = self._slot(slot)
         with self._connection_lock:
             with self.lock:
-                self.residential_only = bool(enabled)
-            if enabled:
-                for slot in list(self.slots[:self.enabled_slots]):
-                    if not slot.exit:
-                        continue
-                    try:
-                        node = self._find_node(str(slot.exit["node_id"]))
-                    except ValueError:
-                        node = slot.exit
-                    if node.get("ip_type") != "residential" or node.get("risk_level") == "high":
-                        self._disconnect_slot(slot)
-                        self._event(f"仅家宽已开启，已断开槽位 {slot.index} 不符合条件的出口")
+                target.settings['residential_only'] = bool(enabled)
+                self._save_slot_state()
+            if enabled and target.exit:
+                try:
+                    node = self._find_node(str(target.exit["node_id"]))
+                except ValueError:
+                    node = target.exit
+                if node.get("ip_type") != "residential" or node.get("risk_level") == "high":
+                    self._disconnect_slot(target)
+                    self._event(f"槽位 {target.index} 仅家宽已开启，已断开不符合条件的出口")
 
     def snapshot(self) -> dict[str, Any]:
         with self.lock:
             supported, reason = self.tunnel.supported()
-            visible_all = nodes.filter_candidates(self.nodes, self.residential_only)
+            visible_all = list(self.nodes)  # frontend filters per selected slot
             country_counts: dict[str, dict[str, Any]] = {}
             for n in visible_all:
                 code = str(n.get("country_short") or "")
@@ -1083,6 +1226,8 @@ class ExitWeaveManager:
                     'interface': slot.interface, 'socks_port': slot.socks_port,
                     'status': status['status'] if slot.exit else 'down',
                     'exit': public, 'tunnel_log': status.get('log', []),
+                    'settings': dict(slot.settings),
+                    'standby_node_ids': list(self._standby_by_slot.get(slot.index, [])),
                 })
             first = next((s for s in slots if s['exit']), None)
             return {
@@ -1107,9 +1252,12 @@ class ExitWeaveManager:
                 'connection_tasks': [dict(t) for t in self._connection_requests.values() if t.get('running')],
                 'test_results': dict(self._test_results),
                 'testing_node_id': self._testing_node_id,
-                'standby_node_ids': list(self._standby_ids),
+                'standby_node_ids': self._standby_ids,
+                'standby_by_slot': {str(i): list(ids) for i, ids in self._standby_by_slot.items()},
                 'standby_target': self._standby_target,
-                'routing': dict(self.routing),
+                'routing': self.routing,
+                'slot_settings': {str(item.index): dict(item.settings) for item in self.slots},
+                'favorite_node_ids': list(self._favorite_node_ids),
             }
 
     def _safe_protocol_settings(self) -> dict[str, str]:
