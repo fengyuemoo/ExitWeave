@@ -65,8 +65,14 @@ class SubscriptionHTTPServer:
                     if not path.startswith(prefix):
                         super().do_GET()
                         return
-                    token = path[len(prefix):]
-                    payload = manager.subscription(token) if token and '/' not in token else None
+                    rest = path[len(prefix):]
+                    parts = [x for x in rest.split('/') if x]
+                    if len(parts) == 1:
+                        payload = manager.subscription(parts[0])
+                    elif len(parts) == 2:
+                        payload = manager.subscription(parts[0], parts[1])
+                    else:
+                        payload = None
                     if payload is None:
                         self.send_error(404)
                         return

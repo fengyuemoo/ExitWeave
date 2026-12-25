@@ -144,3 +144,38 @@ test('directory filters by selected slot settings and standby', () => {
   assert.match(elements['node-rows'].innerHTML, /standby-node-row/);
   assert.match(elements['list-count'].textContent, /槽位 2 目录/);
 });
+
+test('directory hides nodes connected in other slots, keeps own', () => {
+  const elements = {
+    'search-input': { value: '' }, 'type-filter': { value: 'all' },
+    'country-filter': { value: 'all' }, 'risk-filter': { value: 'all' },
+    'list-count': { textContent: '' }, 'node-rows': { innerHTML: '' },
+  };
+  const context = {
+    state: {
+      selectedSlot: 2,
+      nodes: [
+        { id: 'a', country: '日本', hostname: 'a.example', ip: '192.0.2.1', ip_type: 'residential' },
+        { id: 'b', country: '日本', hostname: 'b.example', ip: '192.0.2.2', ip_type: 'residential' },
+        { id: 'c', country: '日本', hostname: 'c.example', ip: '192.0.2.3', ip_type: 'residential' },
+      ],
+      data: { exit: { node_id: 'a' }, platform_supported: true, standby_target: 3,
+        standby_by_slot: { '2': [] },
+        slots: [
+          { slot: 1, enabled: true, exit: { node_id: 'a' }, settings: { mode: 'auto', ip_type: 'all' } },
+          { slot: 2, enabled: true, exit: { node_id: 'b' }, settings: { mode: 'auto', ip_type: 'all' } },
+        ] },
+      pendingAction: null,
+    },
+    labels: { residential: '家宽住宅', hosting: '机房', unknown: '未知' },
+    riskLabels: { low: '低风险', medium: '中风险', high: '高风险', unknown: '风险未知' },
+    $: (id) => elements[id],
+    document: { querySelectorAll: () => [] },
+    esc: (value) => String(value ?? ''),
+  };
+  vm.runInNewContext('let nodePage = 1; const pendingFav = new Map(); const pendingDelete = new Set();' + renderRowsSource + '; renderRows();', context);
+  assert.doesNotMatch(elements['node-rows'].innerHTML, /a\.example/);
+  assert.match(elements['node-rows'].innerHTML, /b\.example/);
+  assert.match(elements['node-rows'].innerHTML, /已连接/);
+  assert.match(elements['node-rows'].innerHTML, /c\.example/);
+});

@@ -196,8 +196,11 @@ function renderRows() {
     if (routing.mode === 'fixed_ip' && routing.fixed_node_id) return node.id === routing.fixed_node_id;
     return true;
   };
+  const otherActiveIds = new Set((state.data?.slots || [])
+    .filter((x) => x.exit && x.slot !== selectedSlot).map((x) => x.exit.node_id));
   const list = state.nodes.filter((node) => (
-    routingAllows(node)
+    !otherActiveIds.has(node.id)
+    && routingAllows(node)
     && (!routing.residential_only || node.ip_type === 'residential')
     && (type === 'all' || node.ip_type === type)
     && (country === 'all' || node.country_short === country)
@@ -815,10 +818,15 @@ function renderProtocolLinks(credentials) {
     return '<div class="protocol-slot"><h4>槽位 ' + entry.slot + ' · ' + esc(entry.label || '')
       + ' · SOCKS5 ' + entry.port + '</h4>' + rows + '</div>';
   }).join('');
+  const subUrls = credentials.subscription_urls
+    || { vless: credentials.subscription_url || '' };
+  const subRows = Object.entries(names).map(([kind, label]) => (
+    '<div class="protocol-link-row"><span>' + label + '</span><code>'
+    + esc(subUrls[kind] || '') + '</code><button class="button secondary subscription-copy" data-kind="'
+    + kind + '">复制</button></div>')).join('');
   container.innerHTML = '<h3>客户端配置（按槽位）</h3>' + groups
-    + '<div class="protocol-link-row subscription-row"><span>订阅链接</span><code>'
-    + esc(credentials.subscription_url || '') + '</code><button id="subscription-copy" class="button secondary">复制</button></div>'
-    + '<p class="quiet">订阅里每已连接槽位含 VLESS/VMess/Trojan/SOCKS5 四条，名称为国家 IP-协议。</p>';
+    + '<div class="protocol-slot"><h4>订阅链接</h4>' + subRows + '</div>'
+    + '<p class="quiet">每条订阅链接只含一种协议，包含各已连接槽位的出口节点，名称为国家 IP-协议。</p>';
   container.classList.remove('hidden');
   container.querySelectorAll('.protocol-copy').forEach((button) => {
     button.onclick = () => {
@@ -826,7 +834,9 @@ function renderProtocolLinks(credentials) {
       copyText(entry?.links?.[button.dataset.kind], '协议链接已复制');
     };
   });
-  $('subscription-copy').onclick = () => copyText(credentials.subscription_url, '订阅链接已复制');
+  container.querySelectorAll('.subscription-copy').forEach((button) => {
+    button.onclick = () => copyText(subUrls[button.dataset.kind], '订阅链接已复制');
+  });
 }
 
 async function testNode(nodeId) {

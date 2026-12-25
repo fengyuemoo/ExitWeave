@@ -72,31 +72,81 @@ class MultiSlotTests(unittest.TestCase):
         # sing-box got one user per enabled slot
         self.assertEqual([s['slot'] for s in manager._started_slots], [1, 2, 3])
 
-    def test_subscription_four_protocols_per_connected_slot_no_slot_name(self):
+    def test_subscription_split_by_protocol_no_slot_name(self):
         manager = self.manager
         manager.set_enabled_slots(2)
         manager.connect('node1')
         manager.connect('node2')
         token = manager.slots[0].exit['subscription_token']
-        decoded = base64.b64decode(manager.subscription(token)).decode()
-        lines = decoded.splitlines()
-        self.assertEqual(len(lines), 8)
-        for group in (lines[:4], lines[4:]):
-            self.assertTrue(group[0].startswith('vless://'))
-            self.assertTrue(group[1].startswith('vmess://'))
-            self.assertTrue(group[2].startswith('trojan://'))
-            self.assertTrue(group[3].startswith('socks5://'))
-        self.assertNotIn('槽位', unquote(decoded))
-        self.assertIn('日本 192.0.2.1-VLESS', unquote(lines[0]))
-        self.assertIn('日本 192.0.2.2-SOCKS5', unquote(lines[7]))
-        vmess = json.loads(base64.b64decode(lines[1][len('vmess://'):]))
-        self.assertEqual(vmess['ps'], '日本 192.0.2.1-VMess')
-        self.assertNotEqual(lines[0].split('@')[0], lines[4].split('@')[0])
-        manager.disconnect(slot=2)
+        # legacy bare token defaults to VLESS only, one per connected slot
+        for protocol, prefix in (('vless', 'vless://'), ('vmess', 'vmess://'),
+                                 ('trojan', 'trojan://'), ('socks5', 'socks5://')):
+            decoded = base64.b64decode(
+                manager.subscription(token, protocol)).decode()
+            lines = decoded.splitlines()
+            self.assertEqual(len(lines), 2, protocol)
+            self.assertTrue(all(x.startswith(prefix) for x in lines), protocol)
+            self.assertNotIn('槽位', unquote(decoded))
         lines = base64.b64decode(manager.subscription(token)).decode().splitlines()
-        self.assertEqual(len(lines), 4)
+        self.assertEqual(len(lines), 2)
+        self.assertTrue(all(x.startswith('vless://') for x in lines))
+        self.assertIn('日本 192.0.2.1-VLESS', unquote(lines[0]))
+        self.assertIn('日本 192.0.2.2-VLESS', unquote(lines[1]))
+        self.assertNotEqual(lines[0].split('@')[0], lines[1].split('@')[0])
+        vmess = base64.b64decode(
+            manager.subscription(token, 'vmess')).decode().splitlines()
+        self.assertEqual(json.loads(base64.b64decode(
+            vmess[0][len('vmess://'):]))['ps'], '日本 192.0.2.1-VMess')
+        self.assertIsNone(manager.subscription(token, 'bogus'))
+        manager.disconnect(slot=2)
+        lines = base64.b64decode(
+            manager.subscription(token, 'trojan')).decode().splitlines()
+        self.assertEqual(len(lines), 1)
         self.assertIsNotNone(manager.slots[0].exit)
         self.assertIsNone(manager.slots[1].exit)
+
+    def test_connected_node_rejected_for_other_slot(self):
+        manager = self.manager
+        manager.set_enabled_slots(2)
+        manager.connect('node1', slot=1)
+        with self.assertRaises(ValueError):
+            manager.queue_connection('node1', 'req-other', slot=2)
+        with self.assertRaises(ValueError):
+            manager.queue_connection('node1', 'req-auto')
+
+    def test_standby_per_slot_settings_shared_probe_insufficient_pool(self):
+        manager = self.manager
+        manager.set_enabled_slots(2)
+        manager.set_routing('fixed_region', 'JP', 'all', slot=1)
+        manager.set_routing('fixed_region', 'KR', 'all', slot=2)
+        def node(nid, cc):
+            return {'id': nid, 'hostname': nid, 'country_short': cc,
+                    'ip': '192.0.2.1', 'config': 'c', 'ping': 1,
+                    'ip_type': 'residential', 'risk_level': 'low'}
+        # JP: only 2 eligible (<3); KR: 4 eligible, one fails
+        manager.nodes = [node('jp1', 'JP'), node('jp2', 'JP'),
+                         node('kr1', 'KR'), node('kr2', 'KR'),
+                         node('kr3', 'KR'), node('krbad', 'KR')]
+        probed = []
+        def probe(candidate):
+            probed.append(candidate['id'])
+            return {'ok': candidate['id'] != 'krbad'}
+        manager.tunnel.probe_node = probe
+        manager._maintain_standby()
+        self.assertEqual(sorted(manager._standby_by_slot[1]), ['jp1', 'jp2'])
+        self.assertEqual(sorted(manager._standby_by_slot[2]),
+                         ['kr1', 'kr2', 'kr3'])
+        self.assertEqual(sorted(probed),
+                         ['jp1', 'jp2', 'kr1', 'kr2', 'kr3', 'krbad'])
+        # same-settings slots share one probe, counted in each
+        manager.set_routing('fixed_region', 'JP', 'all', slot=2)
+        manager._standby_by_slot[1] = []
+        manager._standby_by_slot[2] = []
+        probed.clear()
+        manager._maintain_standby()
+        self.assertEqual(sorted(manager._standby_by_slot[1]), ['jp1', 'jp2'])
+        self.assertEqual(sorted(manager._standby_by_slot[2]), ['jp1', 'jp2'])
+        self.assertEqual(sorted(probed), ['jp1', 'jp2'])
 
     def test_per_slot_settings_persist_and_enforce_independently(self):
         manager = self.manager
@@ -166,7 +216,10 @@ class MultiSlotTests(unittest.TestCase):
         self.assertEqual([s['port'] for s in credentials['slots']], [20000, 21002])
         self.assertIn('vless', credentials['slots'][1]['links'])
         self.assertTrue(credentials['subscription_url'].endswith(
-            manager.slots[0].exit['subscription_token']))
+            manager.slots[0].exit['subscription_token'] + '/vless'))
+        for kind in ('vless', 'vmess', 'trojan', 'socks5'):
+            self.assertTrue(credentials['subscription_urls'][kind].endswith(
+                '/' + kind))
 
     def test_watchdog_restores_dead_slot_with_standby(self):
         manager = self.manager

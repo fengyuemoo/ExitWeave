@@ -373,9 +373,12 @@ class ExitWeaveManager:
         first = slot_payloads[0]
         payload = {**first, 'slots': slot_payloads}
         if domain:
-            payload['subscription_url'] = (
-                f"https://{domain}:{config.SUBSCRIPTION_PORT}/sub/"
-                f"{first.get('subscription_token', '')}")
+            base = (f"https://{domain}:{config.SUBSCRIPTION_PORT}/sub/"
+                    f"{first.get('subscription_token', '')}")
+            payload['subscription_url'] = base + '/vless'
+            payload['subscription_urls'] = {
+                kind: base + '/' + kind
+                for kind in ('vless', 'vmess', 'trojan', 'socks5')}
         self._access_file.parent.mkdir(parents=True, exist_ok=True)
         temporary = self._access_file.with_suffix('.tmp')
         temporary.write_text(json.dumps(payload, ensure_ascii=False) + '\n', encoding='utf-8')
@@ -635,15 +638,25 @@ class ExitWeaveManager:
                 retest = dict(by_id[oldest_id])
                 candidates = [retest]
             else:
-                have = {i for slot in needy for i in self._standby_by_slot[slot.index]}
+                def _needed(n):
+                    # Still needed if some needy slot allowing it lacks it;
+                    # a node already standby for one slot can fill others
+                    # (shared probe result, counted per slot).
+                    return any(self._standby_ok(n, slot)
+                               and str(n.get('id')) not in self._standby_by_slot[slot.index]
+                               for slot in needy)
                 candidates = [dict(n) for n in self.nodes
-                              if str(n.get('id')) not in have
-                              and any(self._standby_ok(n, slot) for slot in needy)
+                              if _needed(n)
                               and now - self._standby_failed_at.get(str(n.get('id')), 0) > 300]
                 candidates.sort(key=lambda n: n.get('ping') if isinstance(n.get('ping'), (int, float)) and n.get('ping') else 10**9)
             self._standby_probing = True
         try:
-            for candidate in candidates[:25]:
+            needed_total = sum(self._standby_target - len(self._standby_by_slot[slot.index])
+                                 for slot in self.slots[:self.enabled_slots]
+                                 if len(self._standby_by_slot[slot.index]) < self._standby_target)
+            # Few eligible candidates: test every one, keep however many pass.
+            limit = len(candidates) if len(candidates) <= needed_total else 25
+            for candidate in candidates[:limit]:
                 if self._stop.is_set():
                     break
                 with self.lock:
@@ -791,6 +804,9 @@ class ExitWeaveManager:
             if self._stop.is_set():
                 raise ValueError('服务正在停止')
             node = self._find_node(node_id)
+            if any(item.exit and str(item.exit.get('node_id')) == node_id
+                   and (slot is None or item.index != slot) for item in self.slots):
+                raise ValueError('该出口已在其他槽位连接')
             if slot is not None:
                 chosen = self._resolve_slot(slot)
                 if not self._slot_allows(node, chosen):
@@ -1163,17 +1179,19 @@ class ExitWeaveManager:
         ip = exit_data.get('ip') or ''
         return ' '.join(x for x in (str(country), str(ip)) if x)
 
-    def subscription(self, token: str) -> str | None:
-        """VLESS+VMess+Trojan+SOCKS5 for every connected slot."""
+    def subscription(self, token: str, protocol: str = 'vless') -> str | None:
+        """One protocol only: that protocol's node for every connected slot."""
         with self.lock:
+            if protocol not in ('vless', 'vmess', 'trojan', 'socks5'):
+                return None
             connected = self._connected_slots()
             if not connected:
                 return None
             expected = str((self._slot_credentials.get(1) or {}).get('subscription_token', ''))
             if not expected or not secrets.compare_digest(expected, token):
                 return None
-            protocol = self.protocols.status()
-            if not protocol['available']:
+            status = self.protocols.status()
+            if not status['available']:
                 return None
             links = []
             for slot in connected:
@@ -1183,10 +1201,10 @@ class ExitWeaveManager:
                          'password': str(data.get('password', '')),
                          'port': str(slot.socks_port)}
                 slot_links = self.protocols.links(
-                    str(protocol['domain']), socks, self._node_label(data),
+                    str(status['domain']), socks, self._node_label(data),
                     credentials=self._slot_credentials.get(slot.index))
-                links.extend(slot_links[kind] for kind in
-                             ('vless', 'vmess', 'trojan', 'socks5') if kind in slot_links)
+                if protocol in slot_links:
+                    links.append(slot_links[protocol])
             return subscription_from_links(links)
 
     def set_residential_only(self, enabled: bool, slot: int | None = None) -> None:
@@ -1278,7 +1296,7 @@ class ExitWeaveManager:
             if protocol['available']:
                 token = (self._slot_credentials.get(1) or {}).get('subscription_token', '')
                 subscription_url = (f"https://{protocol['domain']}:{config.SUBSCRIPTION_PORT}"
-                                    f"/sub/{token}")
+                                    f"/sub/{token}/vless")
             slot_entries = []
             for item in connected:
                 data = item.exit or {}
@@ -1308,7 +1326,10 @@ class ExitWeaveManager:
             }
             if protocol['available']:
                 result.update(links=first.get('links', {}),
-                              subscription_url=subscription_url)
+                              subscription_url=subscription_url,
+                              subscription_urls={
+                                  kind: subscription_url.rsplit('/', 1)[0] + '/' + kind
+                                  for kind in ('vless', 'vmess', 'trojan', 'socks5')})
             return result
 
     def check_update(self) -> dict[str, Any]:
