@@ -35,3 +35,5 @@
 .routing-cards-3{grid-template-columns:repeat(3,1fr)}
 .routing-ports{display:flex;flex-wrap:wrap;gap:8px;margin:12px 0 4px;font-size:11px;color:var(--muted)}
 .routing-ports span{background:#0c1316;border:1px solid #1e2b30;border-radius:8px;padding:6px 10px}
+
+.node-pager{display:flex;align-items:center;justify-content:center;gap:14px;padding:14px;font-size:13px;color:var(--muted)}

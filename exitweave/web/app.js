@@ -142,6 +142,7 @@ function esc(value) {
   }[character]));
 }
 
+let nodePage = 1;
 function renderRows() {
   if (state.data) {
     const results = state.data.test_results || {};
@@ -167,7 +168,20 @@ function renderRows() {
     && [node.hostname, node.country, node.ip].join(' ').toLowerCase().includes(query)
   )).sort((left, right) => Number(right.id === activeNodeId) - Number(left.id === activeNodeId));
   $('list-count').textContent = list.length + ' / ' + state.nodes.length + ' 个节点';
-  $('node-rows').innerHTML = list.length ? list.map((node) => (
+  const pageSize = 20;
+  const pageCount = Math.max(1, Math.ceil(list.length / pageSize));
+  if (nodePage > pageCount) nodePage = pageCount;
+  const pageList = list.slice((nodePage - 1) * pageSize, nodePage * pageSize);
+  const pager = $('node-pager');
+  if (pager) {
+    pager.innerHTML = '<button class="button secondary small" id="pager-prev" ' + (nodePage <= 1 ? 'disabled' : '') + '>上一页</button>'
+      + '<span>第 ' + nodePage + ' / ' + pageCount + ' 页</span>'
+      + '<button class="button secondary small" id="pager-next" ' + (nodePage >= pageCount ? 'disabled' : '') + '>下一页</button>';
+    const prev = $('pager-prev'), next = $('pager-next');
+    if (prev) prev.onclick = () => { nodePage -= 1; renderRows(); };
+    if (next) next.onclick = () => { nodePage += 1; renderRows(); };
+  }
+  $('node-rows').innerHTML = pageList.length ? pageList.map((node) => (
     '<tr' + (node.id === activeNodeId ? ' class="active-node-row"' : '') + '><td><b>'
     + esc(node.country || '未知地区') + '</b><small>' + esc(node.hostname)
     + (node.id === activeNodeId ? ' · <span class="active-node-badge">当前连接</span>' : '')
@@ -192,7 +206,7 @@ function renderRows() {
       || state.connectionRequest || state.data?.connection_task?.running) ? 'disabled' : '')
     + '>' + (state.pendingAction?.type === 'connect' && state.pendingAction.nodeId === node.id
       ? '正在连接…' : '连接') + '</button> '
-    + '<button class="button secondary small fav-node' + ((state.data?.routing?.favorite_node_ids||[]).includes(node.id) ? ' faved' : '') + '" data-id="' + esc(node.id) + '">' + ((state.data?.routing?.favorite_node_ids||[]).includes(node.id) ? '★' : '☆') + '</button> '
+    + '<button class="button secondary small fav-node' + ((state.data?.routing?.favorite_node_ids||[]).includes(node.id) ? ' faved' : '') + '" data-id="' + esc(node.id) + '">' + ((state.data?.routing?.favorite_node_ids||[]).includes(node.id) ? '★ 收藏' : '☆ 收藏') + '</button> '
     + '<button class="button secondary small delete-node" data-id="'
     + esc(node.id) + '">删除</button></td></tr>'
   )).join('') : '<tr><td colspan="6" class="loading">没有符合条件的节点</td></tr>';
@@ -638,7 +652,7 @@ $('residential-toggle').onchange = async (event) => {
 };
 
 ['search-input', 'type-filter', 'country-filter', 'risk-filter'].forEach((id) => {
-  $(id).addEventListener(id === 'search-input' ? 'input' : 'change', renderRows);
+  $(id).addEventListener(id === 'search-input' ? 'input' : 'change', () => { nodePage = 1; renderRows(); });
 });
 
 $('reveal-button').onclick = async () => {
