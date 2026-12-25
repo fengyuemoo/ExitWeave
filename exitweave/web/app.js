@@ -143,6 +143,7 @@ function esc(value) {
 }
 
 let nodePage = 1;
+const pendingFav = new Map(); const pendingDelete = new Set();
 function renderRows() {
   if (state.data) {
     const results = state.data.test_results || {};
@@ -161,8 +162,19 @@ function renderRows() {
   const country = $('country-filter').value;
   const risk = $('risk-filter')?.value || 'all';
   const activeNodeId = state.data?.exit?.node_id;
+  const routing = state.data?.routing || {};
+  const routingAllows = (node) => {
+    if (routing.ip_type === 'residential' && !(node.ip_type === 'residential' || node.ip_type === 'mobile')) return false;
+    if (routing.ip_type === 'hosting' && node.ip_type !== 'hosting') return false;
+    if (routing.mode === 'favorites') return (routing.favorite_node_ids || []).includes(node.id);
+    if (routing.mode === 'fixed_region' && routing.force_country) return node.country_short === routing.force_country || node.country === routing.force_country;
+    if (routing.mode === 'fixed_ip' && routing.fixed_node_id) return node.id === routing.fixed_node_id;
+    return true;
+  };
   const list = state.nodes.filter((node) => (
-    (type === 'all' || node.ip_type === type)
+    routingAllows(node)
+    && (!state.data?.residential_only || node.ip_type === 'residential')
+    && (type === 'all' || node.ip_type === type)
     && (country === 'all' || node.country_short === country)
     && (risk === 'all' || (node.risk_level || 'unknown') === risk)
     && [node.hostname, node.country, node.ip].join(' ').toLowerCase().includes(query)
@@ -220,7 +232,16 @@ function renderRows() {
     button.onclick = () => deleteNode(button.dataset.id);
   });
   document.querySelectorAll('.fav-node').forEach((button) => {
-    button.onclick = async () => { await post('/api/favorite', {node_id: button.dataset.id}); await refresh(); };
+    button.onclick = async () => {
+      const favs = state.data.routing.favorite_node_ids || (state.data.routing.favorite_node_ids = []);
+      const i = favs.indexOf(button.dataset.id);
+      if (i >= 0) favs.splice(i, 1); else favs.push(button.dataset.id);
+      pendingFav.set(button.dataset.id, i < 0);
+      renderRows();
+      await post('/api/favorite', {node_id: button.dataset.id});
+      await refresh();
+      pendingFav.delete(button.dataset.id);
+    };
   });
 }
 
@@ -394,6 +415,12 @@ function render(data) {
     $('reveal-button').textContent = '显示凭据';
   }
   state.data = data;
+  if (pendingDelete.size) data.nodes = (data.nodes || []).filter((n) => !pendingDelete.has(n.id));
+  if (pendingFav.size && data.routing) {
+    const favs = new Set(data.routing.favorite_node_ids || []);
+    pendingFav.forEach((on, id) => { if (on) favs.add(id); else favs.delete(id); });
+    data.routing.favorite_node_ids = [...favs];
+  }
   state.nodes = data.nodes || [];
   $('version').textContent = 'v' + (data.version || '');
   $('node-count').textContent = state.nodes.length;
@@ -607,10 +634,13 @@ $('open-routing-button').onclick = () => {
   $('routing-dialog').showModal();
 };
 $('routing-save').onclick = async () => {
-  try {
-    await post('/api/routing', {mode: routingMode, force_country: $('routing-country').value, ip_type: routingIpType});
-    $('routing-dialog').close(); note('代理设置已保存'); await refresh();
-  } catch (e) { note('保存失败：' + e.message, true); }
+  const payload = {mode: routingMode, force_country: $('routing-country').value, ip_type: routingIpType};
+  if (state.data) state.data.routing = {...state.data.routing, ...payload,
+    fixed_node_id: routingMode === 'fixed_ip' ? (state.data.exit?.node_id || state.data.routing?.fixed_node_id || '') : state.data.routing?.fixed_node_id};
+  nodePage = 1;
+  $('routing-dialog').close(); note('代理设置已保存'); renderRows();
+  try { await post('/api/routing', payload); refresh(); }
+  catch (e) { note('保存失败：' + e.message, true); refresh(); }
 };
 $('add-node-button').onclick = () => $('add-node-dialog').showModal();
 $('add-node-save').onclick = addNode;
@@ -618,6 +648,7 @@ $('refresh-button').onclick = async () => {
   const action = beginAction('refresh');
   if (!action) return;
   try {
+    note('正在刷新节点…');
     await post('/api/refresh');
     await refresh();
     note('节点刷新完成');
@@ -632,9 +663,10 @@ $('disconnect-button').onclick = async () => {
   const action = beginAction('disconnect');
   if (!action) return;
   try {
+    if (state.data) state.data.exit = null;
+    renderRows(); note('出口已断开');
     await post('/api/disconnect');
-    await refresh();
-    note('出口已断开');
+    refresh();
   } catch (error) {
     note(error.message, true);
   } finally {
@@ -643,11 +675,13 @@ $('disconnect-button').onclick = async () => {
 };
 
 $('residential-toggle').onchange = async (event) => {
+  if (state.data) state.data.residential_only = event.target.checked;
+  nodePage = 1; renderRows();
   try {
     await post('/api/settings', { residential_only: event.target.checked });
-    await refresh();
+    refresh();
   } catch (error) {
-    note(error.message, true);
+    note(error.message, true); refresh();
   }
 };
 
@@ -717,25 +751,26 @@ async function testNode(nodeId) {
 }
 
 async function addNode() {
+  const payload = {name: $('add-node-name').value, country: $('add-node-country').value, config: $('add-node-config').value};
+  $('add-node-dialog').close(); $('add-node-config').value = ''; note('正在添加节点…');
   try {
-    await post('/api/add-node', {
-      name: $('add-node-name').value, country: $('add-node-country').value,
-      config: $('add-node-config').value,
-    });
-    $('add-node-dialog').close();
-    $('add-node-config').value = '';
+    await post('/api/add-node', payload);
     note('节点已添加');
-    await refresh();
+    refresh();
   } catch (error) {
     note('添加失败：' + error.message, true);
   }
 }
 
 async function deleteNode(nodeId) {
+  pendingDelete.add(nodeId);
+  state.nodes = state.nodes.filter((n) => n.id !== nodeId);
+  renderRows();
   try {
     await post('/api/delete-node', { node_id: nodeId });
     note('节点已删除');
     await refresh();
+    pendingDelete.delete(nodeId);
   } catch (error) {
     note('删除失败：' + error.message, true);
   }
@@ -843,18 +878,18 @@ $('proxy-settings-form').onsubmit = async (event) => {
   button.disabled = true;
   button.textContent = '正在保存…';
   $('proxy-settings-error').textContent = '';
-  try {
-    await post('/api/proxy/settings', {
+  const proxyPayload = {
       remote_enabled: $('proxy-remote-enabled').checked,
       public_host: $('proxy-public-host').value.trim(),
       allowed_sources: $('proxy-allowed-sources').value.trim(),
       restrict_sources: $('proxy-restrict-sources').checked,
-    });
+    };
+  $('proxy-dialog').close(); note('代理设置已保存，当前出口已断开。请重新选择节点连接。');
+  try {
+    await post('/api/proxy/settings', proxyPayload);
     state.shown = false;
     $('proxy-url').textContent = '—';
-    $('proxy-dialog').close();
-    await refresh();
-    note('代理设置已保存，当前出口已断开。请重新选择节点连接。');
+    refresh();
   } catch (error) {
     $('proxy-settings-error').textContent = error.message;
   } finally {
@@ -866,10 +901,10 @@ $('proxy-settings-form').onsubmit = async (event) => {
 $('protocol-domain-save').onclick = async () => {
   const button = $('protocol-domain-save');
   button.disabled = true;
+  $('protocol-settings-status').textContent = '域名已保存。确认 DNS 的 A 记录已经指向 VPS，再申请证书。';
   try {
     await post('/api/protocol/settings', { domain: $('protocol-domain').value.trim() });
-    await refresh();
-    $('protocol-settings-status').textContent = '域名已保存。确认 DNS 的 A 记录已经指向 VPS，再申请证书。';
+    refresh();
   } catch (error) {
     $('protocol-settings-status').textContent = error.message;
   } finally {
@@ -912,4 +947,4 @@ document.addEventListener('keydown', (event) => {
 
 if (state.token) refresh();
 else login();
-setInterval(refresh, 8000);
+setInterval(refresh, 1000);

@@ -787,7 +787,7 @@ class ExitWeaveManager:
                 public_exit['status'] = current['status']
             supported, reason = self.tunnel.supported()
             visible_all = nodes.filter_candidates(self.nodes, self.residential_only)
-            visible = [n for n in visible_all if self._routing_allows(n)]
+            visible = visible_all
             country_counts: dict[str, dict[str, Any]] = {}
             for n in visible_all:
                 code = str(n.get("country_short") or "")
