@@ -496,7 +496,7 @@ class ExitWeaveManager:
                     nodes.save_node_pool(self.nodes)
                     pool = self.nodes
                     self.last_refresh = time.time()
-                    self.source = "VPNGate"
+                    self.source = "公开节点源"
                     self.error = ""
                     self._event(f"本次加载 {len(found)} 个节点，节点池共 {len(pool)} 个，正在识别出口类型")
                 else:
