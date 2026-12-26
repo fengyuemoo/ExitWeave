@@ -443,8 +443,13 @@ function selectedSlotEntry(data) {
   return (data?.slots || []).find((x) => x.slot === (state.selectedSlot || 1)) || null;
 }
 
+function syncRevealButton() {
+  $('reveal-button').textContent = state.shown ? '隐藏凭据' : '显示凭据';
+}
+
 // Homepage SOCKS5 row follows the selected slot (card/tab click).
 function renderExitRow(data) {
+  syncRevealButton();
   const slot = state.selectedSlot || 1;
   const entry = selectedSlotEntry(data);
   const exit = entry?.exit || null;
@@ -473,12 +478,6 @@ function renderExitRow(data) {
 }
 
 function render(data) {
-  const prevSlotExit = selectedSlotEntry(state.data)?.exit;
-  const nextSlotExit = selectedSlotEntry(data)?.exit;
-  if (prevSlotExit?.id !== nextSlotExit?.id && !state.credentialData) {
-    state.shown = false;
-    $('reveal-button').textContent = '显示凭据';
-  }
   state.data = data;
   if (pendingDelete.size) data.nodes = (data.nodes || []).filter((n) => !pendingDelete.has(n.id));
   if (pendingFav.size) {
@@ -531,7 +530,7 @@ function render(data) {
   if (countries.some((country) => country[0] === previous)) select.value = previous;
 
   const activeExit = data.exit;
-  if (state.shown && state.credentialData?.protocol_available
+  if (state.credentialData?.protocol_available
       && $('credentials-dialog').open) renderProtocolLinks(state.credentialData);
   const tunnelState = data.tunnel_status || (activeExit ? 'up' : 'down');
   const switching = data.connection_task?.running || !!state.connectionRequest;
@@ -548,11 +547,6 @@ function render(data) {
     $('current-node').textContent = '未连接';
     $('current-ip').textContent = '等待选择节点';
     $('current-port').textContent = '—';
-    if (!state.data?.exit) {
-      state.shown = false;
-      state.credentialData = null;
-      $('reveal-button').textContent = '显示凭据';
-    }
   }
   renderExitRow(data);
   if (!data.platform_supported) note(data.platform_reason || '当前平台不支持真实隧道', true);
@@ -645,6 +639,7 @@ async function connect(id) {
   pending.submitting = true;
   state.shown = false;
   state.credentialData = null;
+  syncRevealButton();
   try {
     const result = await post('/api/connect', { node_id: id, slot, request_id: pending.request_id });
     if (result.connection_task && !result.connection_task.running) {
@@ -803,6 +798,30 @@ $('fav-filter').onclick = () => {
   nodePage = 1; renderRows();
 };
 
+// SOCKS5 row button: only toggles the address credentials, no dialog.
+// Slot switches keep state.shown; renderExitRow re-masks/reveals per slot.
+async function toggleCredentials() {
+  if (state.shown) {
+    state.shown = false;
+    syncRevealButton();
+    if (state.data) renderExitRow(state.data);
+    return;
+  }
+  state.shown = true;
+  syncRevealButton();
+  if (state.data) renderExitRow(state.data);
+  if (state.credentialData) return;
+  try {
+    state.credentialData = await post('/api/credentials');
+    if (state.shown && state.data) renderExitRow(state.data);
+  } catch (error) {
+    state.shown = false;
+    syncRevealButton();
+    if (state.data) renderExitRow(state.data);
+    note(error.message, true);
+  }
+}
+
 async function openCredentials(event) {
   // Open instantly; cached credentials render now, fresh ones replace them.
   openUtilityDialog('credentials-dialog', event.currentTarget);
@@ -811,15 +830,14 @@ async function openCredentials(event) {
   try {
     const credentials = await post('/api/credentials');
     state.credentialData = credentials;
-    state.shown = true;
-    if (state.data) renderExitRow(state.data);
+    if (state.shown && state.data) renderExitRow(state.data);
     renderProtocolLinks(credentials);
   } catch (error) {
     $('protocol-links').innerHTML = '<p class="quiet">' + esc(error.message) + '</p>';
     note(error.message, true);
   }
 }
-$('reveal-button').onclick = openCredentials;
+$('reveal-button').onclick = toggleCredentials;
 $('subscription-button').onclick = openCredentials;
 
 $('credentials-dialog').addEventListener('click', (event) => {
@@ -1031,6 +1049,7 @@ $('proxy-settings-form').onsubmit = async (event) => {
     await post('/api/proxy/settings', proxyPayload);
     state.shown = false;
     state.credentialData = null;
+    syncRevealButton();
     if (state.data) renderExitRow(state.data);
     refresh();
   } catch (error) {

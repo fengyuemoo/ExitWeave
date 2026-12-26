@@ -32,6 +32,7 @@ function fixture(post = async () => ({})) {
       if (context.state.pendingAction === action) context.state.pendingAction = null;
     },
     render: (data) => { context.state.data = data; },
+    syncRevealButton() {},
   };
   vm.runInNewContext(source, context);
   return { context, stored, notices };

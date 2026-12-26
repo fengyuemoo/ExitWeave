@@ -184,7 +184,7 @@ test('homepage SOCKS5 row follows selected slot, unconnected shows port', () => 
   const start = app.indexOf('function proxyAddress(exit)');
   const end = app.indexOf('\nfunction render(data)', start);
   const ids = ['exit-heading','empty-exit','active-exit','exit-name','exit-ip',
-    'proxy-address','proxy-url','proxy-help'];
+    'proxy-address','proxy-url','proxy-help','reveal-button'];
   const elements = Object.fromEntries(ids.map((id) => [id, {
     textContent: '', classList: { add() {}, remove() {} },
   }]));
@@ -205,6 +205,14 @@ test('homepage SOCKS5 row follows selected slot, unconnected shows port', () => 
   assert.match(elements['exit-heading'].textContent, /槽位 2/);
   assert.equal(elements['proxy-url'].textContent,
     'socks5://u2:p2@vps.example.com:21002');
+  assert.equal(elements['reveal-button'].textContent, '隐藏凭据');
+  // Hidden state survives a slot switch and re-masks the address.
+  context.state.shown = false;
+  context.state.selectedSlot = 1;
+  vm.runInNewContext(app.slice(start, end) + '; renderExitRow(data);', context);
+  assert.equal(elements['reveal-button'].textContent, '显示凭据');
+  assert.match(elements['proxy-url'].textContent, /••••••••@vps\.example\.com:20000/);
+  assert.doesNotMatch(elements['proxy-url'].textContent, /u1|p1/);
   context.state.selectedSlot = 3;
   vm.runInNewContext(app.slice(start, end) + '; renderExitRow(data);', context);
   assert.match(elements['exit-name'].textContent, /未连接/);
@@ -216,6 +224,36 @@ test('subscription button in top bar opens credentials dialog', () => {
   const html = fs.readFileSync(path.join(__dirname, '..', 'exitweave', 'web', 'index.html'), 'utf8');
   assert.match(html, /id="refresh-button"[^>]*>刷新节点<\/button><button id="subscription-button"[^>]*>订阅链接<\/button>/);
   assert.ok(app.includes("$('subscription-button').onclick = openCredentials;"));
-  assert.ok(app.includes("$('reveal-button').onclick = openCredentials;"));
+  assert.ok(app.includes("$('reveal-button').onclick = toggleCredentials;"));
+  assert.ok(!app.includes("$('reveal-button').onclick = openCredentials;"));
   assert.ok(app.includes("card.onclick = () => selectSlot(Number(card.dataset.slot));"));
+});
+
+test('reveal button toggles credentials without opening the dialog', async () => {
+  const start = app.indexOf('async function toggleCredentials()');
+  const end = app.indexOf('\nasync function openCredentials', start);
+  assert.ok(start >= 0 && end > start);
+  const elements = { 'reveal-button': { textContent: '显示凭据' } };
+  let fetches = 0;
+  const context = {
+    state: { shown: false, credentialData: null, data: { slots: [] } },
+    $: (id) => elements[id],
+    syncRevealButton() {
+      elements['reveal-button'].textContent = context.state.shown ? '隐藏凭据' : '显示凭据';
+    },
+    renderExitRow() {},
+    post: async () => { fetches += 1; return { slots: [{ slot: 1, username: 'u', password: 'p' }] }; },
+    note() {},
+  };
+  const src = app.slice(start, end);
+  await vm.runInNewContext(src + '; toggleCredentials();', context);
+  assert.equal(context.state.shown, true);
+  assert.equal(elements['reveal-button'].textContent, '隐藏凭据');
+  assert.equal(fetches, 1);
+  await vm.runInNewContext(src + '; toggleCredentials();', context);
+  assert.equal(context.state.shown, false);
+  assert.equal(elements['reveal-button'].textContent, '显示凭据');
+  await vm.runInNewContext(src + '; toggleCredentials();', context);
+  assert.equal(context.state.shown, true);
+  assert.equal(fetches, 1, 'cached credentials are reused');
 });
