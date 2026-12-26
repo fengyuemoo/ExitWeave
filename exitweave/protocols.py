@@ -231,3 +231,129 @@ class ProtocolGateway:
 
 def subscription_from_links(link_list: list[str]) -> str:
     return base64.b64encode('\n'.join(link_list).encode('utf-8')).decode('ascii')
+
+
+CLIENTS = ('v2ray', 'clash', 'sing-box', 'surge')
+PROTOCOLS = ('vless', 'vmess', 'trojan', 'socks5')
+_PROTOCOL_LABEL = {'vless': 'VLESS', 'vmess': 'VMess', 'trojan': 'Trojan', 'socks5': 'SOCKS5'}
+_PROTOCOL_PORT = {'vless': 'VLESS_PORT', 'vmess': 'VMESS_PORT', 'trojan': 'TROJAN_PORT'}
+
+
+def _node_name(label: str, protocol: str) -> str:
+    return f"{label.strip() or 'ExitWeave'}-{_PROTOCOL_LABEL[protocol]}"
+
+
+def _ws_path(protocol: str) -> str:
+    return f'/exitweave-{protocol}'
+
+
+def clash_subscription(domain: str, protocol: str, entries: list[dict]) -> str:
+    """Mihomo/Clash YAML: one protocol, one proxy per connected slot."""
+    def q(value: object) -> str:
+        return json.dumps(str(value), ensure_ascii=False)
+    lines = ['proxies:']
+    names = []
+    for entry in entries:
+        cred, socks = entry['credentials'], entry['socks']
+        name = _node_name(entry['label'], protocol)
+        names.append(name)
+        lines.append(f'  - name: {q(name)}')
+        if protocol == 'socks5':
+            lines += ['    type: socks5', f'    server: {q(domain)}',
+                      f"    port: {int(socks['port'])}",
+                      f"    username: {q(socks['username'])}",
+                      f"    password: {q(socks['password'])}", '    udp: true']
+            continue
+        lines += [f'    type: {protocol}', f'    server: {q(domain)}',
+                  f"    port: {getattr(config, _PROTOCOL_PORT[protocol])}"]
+        if protocol == 'vless':
+            lines.append(f"    uuid: {q(cred['vless_uuid'])}")
+        elif protocol == 'vmess':
+            lines += [f"    uuid: {q(cred['vmess_uuid'])}", '    alterId: 0',
+                      '    cipher: auto']
+        else:
+            lines.append(f"    password: {q(cred['trojan_password'])}")
+        lines += ['    network: ws', '    tls: true', f'    servername: {q(domain)}',
+                  '    ws-opts:', f'      path: {q(_ws_path(protocol))}',
+                  '      headers:', f'        Host: {q(domain)}']
+    lines += ['proxy-groups:', '  - name: ExitWeave', '    type: select', '    proxies:']
+    lines += [f'      - {q(name)}' for name in names]
+    lines += ['rules:', '  - MATCH,ExitWeave', '']
+    return '\n'.join(lines)
+
+
+def singbox_subscription(domain: str, protocol: str, entries: list[dict]) -> str:
+    """sing-box JSON profile: one protocol, one outbound per connected slot."""
+    outbounds, tags = [], []
+    for entry in entries:
+        cred, socks = entry['credentials'], entry['socks']
+        name = _node_name(entry['label'], protocol)
+        tags.append(name)
+        if protocol == 'socks5':
+            outbounds.append({'type': 'socks', 'tag': name, 'server': domain,
+                              'server_port': int(socks['port']), 'version': '5',
+                              'username': socks['username'], 'password': socks['password']})
+            continue
+        node: dict = {'type': protocol, 'tag': name, 'server': domain,
+                      'server_port': getattr(config, _PROTOCOL_PORT[protocol]),
+                      'tls': {'enabled': True, 'server_name': domain},
+                      'transport': {'type': 'ws', 'path': _ws_path(protocol),
+                                    'headers': {'Host': domain}}}
+        if protocol == 'vless':
+            node['uuid'] = cred['vless_uuid']
+        elif protocol == 'vmess':
+            node.update(uuid=cred['vmess_uuid'], security='auto', alter_id=0)
+        else:
+            node['password'] = cred['trojan_password']
+        outbounds.append(node)
+    document = {
+        'log': {'level': 'warn'},
+        'inbounds': [{'type': 'mixed', 'tag': 'mixed-in',
+                      'listen': '127.0.0.1', 'listen_port': 2080}],
+        'outbounds': outbounds + [
+            {'type': 'selector', 'tag': 'ExitWeave', 'outbounds': tags,
+             'default': tags[0] if tags else 'direct'},
+            {'type': 'direct', 'tag': 'direct'}],
+        'route': {'final': 'ExitWeave'},
+    }
+    return json.dumps(document, ensure_ascii=False, indent=2) + '\n'
+
+
+def surge_subscription(domain: str, protocol: str, entries: list[dict]) -> str:
+    """Surge profile: one protocol, one proxy per connected slot."""
+    lines = ['[General]', 'loglevel = notify', '', '[Proxy]']
+    names = []
+    for entry in entries:
+        cred, socks = entry['credentials'], entry['socks']
+        name = _node_name(entry['label'], protocol).replace(',', ' ')
+        names.append(name)
+        if protocol == 'socks5':
+            lines.append(f"{name} = socks5, {domain}, {int(socks['port'])}, "
+                         f"{socks['username']}, {socks['password']}")
+            continue
+        port = getattr(config, _PROTOCOL_PORT[protocol])
+        common = (f'tls=true, sni={domain}, ws=true, ws-path={_ws_path(protocol)}, '
+                  f'ws-headers=Host:{domain}')
+        if protocol == 'vless':
+            lines.append(f"{name} = vless, {domain}, {port}, "
+                         f"username={cred['vless_uuid']}, {common}")
+        elif protocol == 'vmess':
+            lines.append(f"{name} = vmess, {domain}, {port}, "
+                         f"username={cred['vmess_uuid']}, vmess-aead=true, {common}")
+        else:
+            lines.append(f"{name} = trojan, {domain}, {port}, "
+                         f"password={cred['trojan_password']}, {common}")
+    lines += ['', '[Proxy Group]', 'ExitWeave = select, ' + ', '.join(names),
+              '', '[Rule]', 'FINAL,ExitWeave', '']
+    return '\n'.join(lines)
+
+
+def client_subscription(client: str, domain: str, protocol: str,
+                        entries: list[dict]) -> str:
+    if client == 'clash':
+        return clash_subscription(domain, protocol, entries)
+    if client == 'sing-box':
+        return singbox_subscription(domain, protocol, entries)
+    if client == 'surge':
+        return surge_subscription(domain, protocol, entries)
+    raise ValueError(f'unknown subscription client: {client}')

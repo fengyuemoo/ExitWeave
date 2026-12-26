@@ -6,12 +6,12 @@
   <meta name="theme-color" content="#101820">
   <title>ExitWeave · 出口编织</title>
   <link rel="stylesheet" href="/style.css">
-  <script src="/app.js?v=multi-slot" defer></script>
+  <script src="/app.js?v=slot-socks-row" defer></script>
 </head>
 <body>
   <header class="topbar">
     <a class="brand" href="/"><span class="brand-mark">EW</span><span><b>ExitWeave</b><small>出口编织 · VPN 出口管理</small></span></a>
-    <div class="top-actions"><span id="connection-pill" class="pill muted">尚未连接</span><button id="add-node-button" class="button secondary">手动添加节点</button><button id="refresh-button" class="button secondary">刷新节点</button><div class="utility-menu"><button id="utility-menu-button" class="button secondary utility-menu-button" aria-expanded="false" aria-controls="utility-menu-list" aria-haspopup="menu"><span>设置</span><svg class="settings-icon" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 8.25a3.75 3.75 0 1 0 0 7.5 3.75 3.75 0 0 0 0-7.5Z"/><path d="m19.4 15 .1.1a1.7 1.7 0 0 1-2.4 2.4l-.1-.1a1.7 1.7 0 0 0-2.9 1.2v.2a1.7 1.7 0 0 1-3.4 0v-.2a1.7 1.7 0 0 0-2.9-1.2l-.1.1a1.7 1.7 0 0 1-2.4-2.4l.1-.1a1.7 1.7 0 0 0-1.2-2.9H4a1.7 1.7 0 0 1 0-3.4h.2a1.7 1.7 0 0 0 1.2-2.9l-.1-.1a1.7 1.7 0 0 1 2.4-2.4l.1.1a1.7 1.7 0 0 0 2.9-1.2V2a1.7 1.7 0 0 1 3.4 0v.2a1.7 1.7 0 0 0 2.9 1.2l.1-.1a1.7 1.7 0 0 1 2.4 2.4l-.1.1a1.7 1.7 0 0 0 1.2 2.9h.2a1.7 1.7 0 0 1 0 3.4h-.2a1.7 1.7 0 0 0-1.2 2.9Z"/></svg></button><div id="utility-menu-list" class="utility-menu-list hidden" role="menu"><button id="open-routing-button" class="utility-menu-item" role="menuitem"><span>代理设置</span><small>路由模式、固定地区、收藏</small></button><button id="open-proxy-button" class="utility-menu-item" role="menuitem"><span>远程代理</span><small>设置连接地址和允许来源</small></button><button id="open-logs-button" class="utility-menu-item" role="menuitem"><span>连接日志</span><small>查看隧道和 OpenVPN 输出</small></button><button id="open-update-button" class="utility-menu-item" role="menuitem"><span>版本更新</span><small>检查并更新 ExitWeave</small></button></div></div></div>
+    <div class="top-actions"><span id="connection-pill" class="pill muted">尚未连接</span><button id="add-node-button" class="button secondary">手动添加节点</button><button id="refresh-button" class="button secondary">刷新节点</button><button id="subscription-button" class="button secondary">订阅链接</button><div class="utility-menu"><button id="utility-menu-button" class="button secondary utility-menu-button" aria-expanded="false" aria-controls="utility-menu-list" aria-haspopup="menu"><span>设置</span><svg class="settings-icon" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 8.25a3.75 3.75 0 1 0 0 7.5 3.75 3.75 0 0 0 0-7.5Z"/><path d="m19.4 15 .1.1a1.7 1.7 0 0 1-2.4 2.4l-.1-.1a1.7 1.7 0 0 0-2.9 1.2v.2a1.7 1.7 0 0 1-3.4 0v-.2a1.7 1.7 0 0 0-2.9-1.2l-.1.1a1.7 1.7 0 0 1-2.4-2.4l.1-.1a1.7 1.7 0 0 0-1.2-2.9H4a1.7 1.7 0 0 1 0-3.4h.2a1.7 1.7 0 0 0 1.2-2.9l-.1-.1a1.7 1.7 0 0 1 2.4-2.4l.1.1a1.7 1.7 0 0 0 2.9-1.2V2a1.7 1.7 0 0 1 3.4 0v.2a1.7 1.7 0 0 0 2.9 1.2l.1-.1a1.7 1.7 0 0 1 2.4 2.4l-.1.1a1.7 1.7 0 0 0 1.2 2.9h.2a1.7 1.7 0 0 1 0 3.4h-.2a1.7 1.7 0 0 0-1.2 2.9Z"/></svg></button><div id="utility-menu-list" class="utility-menu-list hidden" role="menu"><button id="open-routing-button" class="utility-menu-item" role="menuitem"><span>代理设置</span><small>路由模式、固定地区、收藏</small></button><button id="open-proxy-button" class="utility-menu-item" role="menuitem"><span>远程代理</span><small>设置连接地址和允许来源</small></button><button id="open-logs-button" class="utility-menu-item" role="menuitem"><span>连接日志</span><small>查看隧道和 OpenVPN 输出</small></button><button id="open-update-button" class="utility-menu-item" role="menuitem"><span>版本更新</span><small>检查并更新 ExitWeave</small></button></div></div></div>
   </header>
   <main class="page">
     <section class="hero"><div><p class="eyebrow">VPN出口工作台</p><h1>把出口，织成可选的网络。</h1><p class="subhead">浏览 VPNGate 节点，查看出口 IP 类型，再启动一条带认证的 SOCKS5 连接。</p></div><div class="hero-note"><span class="note-icon">i</span><span>免费节点可用性和 IP 类型会变化。住宅标签包含置信度，请结合来源判断。</span></div></section>
@@ -28,12 +28,11 @@
       <p class="quiet">每槽位独立隧道与 SOCKS5 端口（槽位1=20000，槽位2-10=21002-21010）；订阅里每已连接槽位含 VLESS/VMess/Trojan/SOCKS5 四条。断连自动用预备出口顶替该槽位。</p>
     </section>
     <section class="exit-card panel">
-      <div class="section-heading"><div><p class="eyebrow">活动出口</p><h2>SOCKS5 连接（首个已连接槽位）</h2></div><button id="disconnect-button" class="button danger" disabled>断开全部出口</button></div>
+      <div class="section-heading"><div><p class="eyebrow">活动出口</p><h2 id="exit-heading">SOCKS5 连接（槽位 1）</h2></div><button id="disconnect-button" class="button danger" disabled>断开全部出口</button></div>
       <div id="empty-exit" class="empty-state"><span class="empty-symbol">↗</span><div><b>还没有活动出口</b><p>从下面的节点列表选择一条线路。</p></div></div>
       <div id="active-exit" class="active-exit hidden">
         <div class="active-meta"><div><span class="label">当前节点</span><b id="exit-name">—</b></div><div><span class="label">出口候选 IP</span><b id="exit-ip">—</b></div><div><span class="label">SOCKS5 地址</span><b id="proxy-address">127.0.0.1:—</b></div></div>
         <div class="credentials"><div><span class="label">SOCKS5 连接地址</span><code id="proxy-url">—</code></div><button id="copy-button" class="button secondary">复制</button><button id="reveal-button" class="button secondary">显示凭据</button></div>
-        <div id="protocol-links" class="protocol-links hidden"></div>
         <p id="proxy-help" class="quiet">需要其他设备连接时，请打开右上角“设置”中的“远程代理”。</p>
       </div>
     </section>
@@ -45,6 +44,10 @@
     </section>
     <footer><span>ExitWeave <span id="version"></span></span><span>多出口槽位 · VPS 出口管理</span></footer>
   </main>
+  <dialog id="credentials-dialog" class="utility-dialog credentials-dialog" aria-labelledby="credentials-heading">
+    <div class="dialog-header"><div><p class="eyebrow">客户端配置</p><h2 id="credentials-heading">订阅与协议链接</h2></div><button class="button secondary dialog-close" type="button" data-close-dialog="credentials-dialog">关闭</button></div>
+    <div id="protocol-links" class="protocol-links"><p class="quiet">正在读取凭据…</p></div>
+  </dialog>
   <dialog id="proxy-dialog" class="utility-dialog" aria-labelledby="proxy-heading">
     <div class="dialog-header"><div><p class="eyebrow">连接设置</p><h2 id="proxy-heading">远程代理</h2></div><button class="button secondary dialog-close" type="button" data-close-dialog="proxy-dialog">关闭</button></div>
     <form id="proxy-settings-form" class="proxy-settings-form">

@@ -105,6 +105,42 @@ class MultiSlotTests(unittest.TestCase):
         self.assertIsNotNone(manager.slots[0].exit)
         self.assertIsNone(manager.slots[1].exit)
 
+    def test_client_subscriptions_clash_singbox_surge(self):
+        manager = self.manager
+        manager.set_enabled_slots(2)
+        manager.connect('node1')
+        manager.connect('node2')
+        token = manager.slots[0].exit['subscription_token']
+        for protocol in ('vless', 'vmess', 'trojan', 'socks5'):
+            clash = manager.subscription(token, protocol, 'clash')
+            self.assertIn('proxies:', clash, protocol)
+            self.assertIn('日本 192.0.2.1-', clash, protocol)
+            self.assertIn('日本 192.0.2.2-', clash, protocol)
+            self.assertNotIn('槽位', clash, protocol)
+            singbox = json.loads(manager.subscription(token, protocol, 'sing-box'))
+            tags = [o['tag'] for o in singbox['outbounds']]
+            self.assertEqual(len(tags), 4, protocol)  # 2 nodes + selector + direct
+            self.assertTrue(any('192.0.2.1' in t for t in tags), protocol)
+            surge = manager.subscription(token, protocol, 'surge')
+            self.assertIn('[Proxy]', surge, protocol)
+            self.assertIn('FINAL,ExitWeave', surge, protocol)
+            self.assertNotIn('槽位', surge, protocol)
+        self.assertIn('type: vless', manager.subscription(token, 'vless', 'clash'))
+        self.assertIn('ws-opts:', manager.subscription(token, 'vless', 'clash'))
+        self.assertIn('type: socks5', manager.subscription(token, 'socks5', 'clash'))
+        self.assertIn('= socks5, proxy.example.com, 20000,',
+                      manager.subscription(token, 'socks5', 'surge'))
+        self.assertIsNone(manager.subscription(token, 'vless', 'bogus'))
+        self.assertIsNone(manager.subscription(token, 'bogus', 'clash'))
+        clients = manager.credentials()['subscription_clients']
+        self.assertEqual(set(clients), {'v2ray', 'clash', 'sing-box', 'surge'})
+        for client, urls in clients.items():
+            self.assertEqual(set(urls), {'vless', 'vmess', 'trojan', 'socks5'}, client)
+        self.assertTrue(clients['v2ray']['vless'].endswith('/sub/' + token + '/vless'))
+        self.assertTrue(clients['clash']['trojan'].endswith('/clash/trojan'))
+        self.assertTrue(clients['sing-box']['vmess'].endswith('/sing-box/vmess'))
+        self.assertTrue(clients['surge']['socks5'].endswith('/surge/socks5'))
+
     def test_connected_node_rejected_for_other_slot(self):
         manager = self.manager
         manager.set_enabled_slots(2)

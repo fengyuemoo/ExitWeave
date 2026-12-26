@@ -155,6 +155,7 @@ function selectSlot(slot) {
   if (state.data) {
     $('residential-toggle').checked = !!slotSettings(state.data, slot).residential_only;
     renderSlots(state.data);
+    renderExitRow(state.data);
   }
   renderRows();
 }
@@ -438,8 +439,43 @@ function proxyAddress(exit) {
   return (exit.proxy_host || '127.0.0.1') + ':' + exit.port;
 }
 
+function selectedSlotEntry(data) {
+  return (data?.slots || []).find((x) => x.slot === (state.selectedSlot || 1)) || null;
+}
+
+// Homepage SOCKS5 row follows the selected slot (card/tab click).
+function renderExitRow(data) {
+  const slot = state.selectedSlot || 1;
+  const entry = selectedSlotEntry(data);
+  const exit = entry?.exit || null;
+  const port = entry?.socks_port || exit?.port || '—';
+  const host = exit?.proxy_host
+    || (data?.proxy_settings?.remote_enabled && data.proxy_settings.public_host)
+    || '127.0.0.1';
+  const address = host + ':' + port;
+  $('exit-heading').textContent = 'SOCKS5 连接（槽位 ' + slot + '）';
+  $('empty-exit').classList.add('hidden');
+  $('active-exit').classList.remove('hidden');
+  $('exit-name').textContent = exit ? (exit.hostname || '已连接') : '未连接';
+  $('exit-ip').textContent = exit
+    ? (exit.ip || '—') + ' · ' + (labels[exit.ip_type] || labels.unknown)
+    : '槽位 ' + slot + ' 未连接';
+  $('proxy-address').textContent = address;
+  const cred = state.shown
+    ? (state.credentialData?.slots || []).find((x) => x.slot === slot) : null;
+  $('proxy-url').textContent = cred
+    ? 'socks5://' + encodeURIComponent(cred.username) + ':'
+      + encodeURIComponent(cred.password) + '@' + address
+    : 'socks5://••••••••@' + address + (exit ? '' : '（未连接）');
+  $('proxy-help').textContent = exit?.remote_enabled
+    ? '远程连接使用上方 VPS 地址，需要用户名和密码。SOCKS5 本身不加密认证信息，仅支持 TCP。'
+    : '当前代理仅供 VPS 内部使用。需要其他设备连接时，请打开右上角“设置”中的“远程代理”。';
+}
+
 function render(data) {
-  if (state.data?.exit?.id !== data.exit?.id) {
+  const prevSlotExit = selectedSlotEntry(state.data)?.exit;
+  const nextSlotExit = selectedSlotEntry(data)?.exit;
+  if (prevSlotExit?.id !== nextSlotExit?.id && !state.credentialData) {
     state.shown = false;
     $('reveal-button').textContent = '显示凭据';
   }
@@ -495,10 +531,8 @@ function render(data) {
   if (countries.some((country) => country[0] === previous)) select.value = previous;
 
   const activeExit = data.exit;
-  $('empty-exit').classList.toggle('hidden', !!activeExit);
-  $('active-exit').classList.toggle('hidden', !activeExit);
-  $('protocol-links').classList.toggle('hidden', !state.shown || !state.credentialData?.protocol_available);
-  if (state.shown && state.credentialData?.protocol_available) renderProtocolLinks(state.credentialData);
+  if (state.shown && state.credentialData?.protocol_available
+      && $('credentials-dialog').open) renderProtocolLinks(state.credentialData);
   const tunnelState = data.tunnel_status || (activeExit ? 'up' : 'down');
   const switching = data.connection_task?.running || !!state.connectionRequest;
   $('connection-pill').textContent = switching ? '出口切换中' : tunnelState === 'connecting' ? '出口重连中'
@@ -510,24 +544,17 @@ function render(data) {
     $('current-ip').textContent = (activeExit.ip || '—') + ' · '
       + (labels[activeExit.ip_type] || labels.unknown);
     $('current-port').textContent = (data.slots || []).filter((x) => x.exit).map((x) => x.socks_port).join(', ') || activeExit.port;
-    $('exit-name').textContent = activeExit.hostname || '—';
-    $('exit-ip').textContent = (activeExit.ip || '—') + ' · '
-      + (labels[activeExit.ip_type] || labels.unknown);
-    $('proxy-address').textContent = proxyAddress(activeExit);
-    if (!state.shown) $('proxy-url').textContent = 'socks5://••••••••@' + proxyAddress(activeExit);
-    $('proxy-help').textContent = activeExit.remote_enabled
-      ? '远程连接使用上方 VPS 地址，需要用户名和密码。SOCKS5 本身不加密认证信息，仅支持 TCP。'
-      : '当前代理仅供 VPS 内部使用。需要其他设备连接时，请打开右上角“设置”中的“远程代理”。';
   } else {
     $('current-node').textContent = '未连接';
     $('current-ip').textContent = '等待选择节点';
     $('current-port').textContent = '—';
-    state.shown = false;
-    state.credentialData = null;
-    $('proxy-url').textContent = '—';
-    $('reveal-button').textContent = '显示凭据';
-    $('protocol-links').classList.add('hidden');
+    if (!state.data?.exit) {
+      state.shown = false;
+      state.credentialData = null;
+      $('reveal-button').textContent = '显示凭据';
+    }
   }
+  renderExitRow(data);
   if (!data.platform_supported) note(data.platform_reason || '当前平台不支持真实隧道', true);
   else if (data.error) note(data.error, true);
   renderSlots(data);
@@ -736,7 +763,7 @@ $('disconnect-button').onclick = async () => {
   if (!action) return;
   try {
     if (state.data) { state.data.exit = null; state.data.connected_slots = 0;
-      (state.data.slots || []).forEach((x) => { x.exit = null; }); renderSlots(state.data); }
+      (state.data.slots || []).forEach((x) => { x.exit = null; }); renderSlots(state.data); renderExitRow(state.data); }
     renderRows(); note('全部出口已断开');
     await post('/api/disconnect');
     refresh();
@@ -776,39 +803,55 @@ $('fav-filter').onclick = () => {
   nodePage = 1; renderRows();
 };
 
-$('reveal-button').onclick = async () => {
-  if (!state.data?.exit) return;
-  if (state.shown) {
-    state.shown = false;
-    state.credentialData = null;
-    $('proxy-url').textContent = 'socks5://••••••••@' + proxyAddress(state.data.exit);
-    $('reveal-button').textContent = '显示凭据';
-    $('protocol-links').classList.add('hidden');
-    return;
-  }
-  const exitId = state.data.exit.id;
+async function openCredentials(event) {
+  // Open instantly; cached credentials render now, fresh ones replace them.
+  openUtilityDialog('credentials-dialog', event.currentTarget);
+  if (state.credentialData) renderProtocolLinks(state.credentialData);
+  else $('protocol-links').innerHTML = '<p class="quiet">正在读取凭据…</p>';
   try {
     const credentials = await post('/api/credentials');
-    if (!state.data?.exit || state.data.exit.id !== exitId) return;
     state.credentialData = credentials;
-    $('proxy-url').textContent = 'socks5://' + encodeURIComponent(credentials.username)
-      + ':' + encodeURIComponent(credentials.password) + '@' + proxyAddress(state.data.exit);
     state.shown = true;
-    $('reveal-button').textContent = '隐藏凭据';
+    if (state.data) renderExitRow(state.data);
     renderProtocolLinks(credentials);
   } catch (error) {
+    $('protocol-links').innerHTML = '<p class="quiet">' + esc(error.message) + '</p>';
     note(error.message, true);
   }
-};
+}
+$('reveal-button').onclick = openCredentials;
+$('subscription-button').onclick = openCredentials;
+
+$('credentials-dialog').addEventListener('click', (event) => {
+  const dialog = $('credentials-dialog');
+  if (event.target !== dialog) return;
+  const rect = dialog.getBoundingClientRect();
+  if (event.clientX < rect.left || event.clientX > rect.right
+      || event.clientY < rect.top || event.clientY > rect.bottom) dialog.close();
+});
 
 function renderProtocolLinks(credentials) {
   const container = $('protocol-links');
   if (!credentials.protocol_available || !credentials.slots?.length) {
     container.innerHTML = '<p class="quiet">' + esc(credentials.protocol_error || '加密协议暂不可用') + '</p>';
-    container.classList.remove('hidden');
     return;
   }
   const names = { vless: 'VLESS', vmess: 'VMess', trojan: 'Trojan', socks5: 'SOCKS5' };
+  const clients = credentials.subscription_clients
+    || { v2ray: credentials.subscription_urls || { vless: credentials.subscription_url || '' } };
+  const clientLabels = {
+    v2ray: 'v2rayN / v2rayNG / Shadowrocket', clash: 'Clash / Mihomo',
+    'sing-box': 'sing-box', surge: 'Surge',
+  };
+  const subGroups = Object.entries(clientLabels)
+    .filter(([client]) => clients[client])
+    .map(([client, label]) => {
+      const rows = Object.entries(names).map(([kind, kindLabel]) => (
+        '<div class="protocol-link-row"><span>' + kindLabel + '</span><code>'
+        + esc(clients[client][kind] || '') + '</code><button class="button secondary subscription-copy" data-client="'
+        + client + '" data-kind="' + kind + '">复制</button></div>')).join('');
+      return '<div class="protocol-slot"><h4>' + label + ' 订阅</h4>' + rows + '</div>';
+    }).join('');
   const groups = credentials.slots.map((entry) => {
     const rows = Object.entries(entry.links || {}).map(([kind, link]) => (
       '<div class="protocol-link-row"><span>' + esc(names[kind] || kind) + '</span><code>'
@@ -818,16 +861,9 @@ function renderProtocolLinks(credentials) {
     return '<div class="protocol-slot"><h4>槽位 ' + entry.slot + ' · ' + esc(entry.label || '')
       + ' · SOCKS5 ' + entry.port + '</h4>' + rows + '</div>';
   }).join('');
-  const subUrls = credentials.subscription_urls
-    || { vless: credentials.subscription_url || '' };
-  const subRows = Object.entries(names).map(([kind, label]) => (
-    '<div class="protocol-link-row"><span>' + label + '</span><code>'
-    + esc(subUrls[kind] || '') + '</code><button class="button secondary subscription-copy" data-kind="'
-    + kind + '">复制</button></div>')).join('');
-  container.innerHTML = '<h3>客户端配置（按槽位）</h3>' + groups
-    + '<div class="protocol-slot"><h4>订阅链接</h4>' + subRows + '</div>'
-    + '<p class="quiet">每条订阅链接只含一种协议，包含各已连接槽位的出口节点，名称为国家 IP-协议。</p>';
-  container.classList.remove('hidden');
+  container.innerHTML = subGroups
+    + '<p class="quiet">每条订阅链接只含一种协议，包含各已连接槽位的出口节点，名称为国家 IP-协议。按你用的客户端选对应分组。</p>'
+    + '<h3>协议链接（按槽位）</h3>' + groups;
   container.querySelectorAll('.protocol-copy').forEach((button) => {
     button.onclick = () => {
       const entry = credentials.slots.find((x) => x.slot === Number(button.dataset.slot));
@@ -835,7 +871,8 @@ function renderProtocolLinks(credentials) {
     };
   });
   container.querySelectorAll('.subscription-copy').forEach((button) => {
-    button.onclick = () => copyText(subUrls[button.dataset.kind], '订阅链接已复制');
+    button.onclick = () => copyText(
+      clients[button.dataset.client]?.[button.dataset.kind], '订阅链接已复制');
   });
 }
 
@@ -903,8 +940,11 @@ async function copyText(value, success) {
 }
 
 $('copy-button').onclick = async () => {
-  if (!state.shown) {
-    note('请先显示凭据再复制', true);
+  const slot = state.selectedSlot || 1;
+  if (!state.shown
+      || !(state.credentialData?.slots || []).some((x) => x.slot === slot)) {
+    note(selectedSlotEntry(state.data)?.exit
+      ? '请先显示凭据再复制' : '槽位 ' + slot + ' 未连接，没有可复制的地址', true);
     return;
   }
   try {
@@ -990,7 +1030,8 @@ $('proxy-settings-form').onsubmit = async (event) => {
   try {
     await post('/api/proxy/settings', proxyPayload);
     state.shown = false;
-    $('proxy-url').textContent = '—';
+    state.credentialData = null;
+    if (state.data) renderExitRow(state.data);
     refresh();
   } catch (error) {
     $('proxy-settings-error').textContent = error.message;
@@ -1078,7 +1119,7 @@ function renderSlots(data) {
   }
   $('slot-cards').innerHTML = slots.map((s) => {
     const exit = s.exit;
-    return '<div class="slot-card' + (exit ? ' connected' : '') + (s.slot === state.selectedSlot ? ' selected' : '') + '"><span class="label">槽位 ' + s.slot
+    return '<div class="slot-card' + (exit ? ' connected' : '') + (s.slot === state.selectedSlot ? ' selected' : '') + '" data-slot="' + s.slot + '" role="button" tabindex="0" aria-pressed="' + (s.slot === state.selectedSlot) + '"><span class="label">槽位 ' + s.slot
       + ' · SOCKS5 ' + s.socks_port + '</span><b>' + esc(exit ? (exit.hostname || '已连接') : '未连接') + '</b>'
       + '<small>' + esc(exit ? ((exit.country || '') + ' ' + (exit.ip || '')) : '从节点列表连接，或选槽位后连接') + '</small>'
       + '<small>状态：' + esc(exit ? s.status : '空闲') + ' · 预备 ' + (s.standby_node_ids || []).length + '/3</small>'
@@ -1090,7 +1131,19 @@ function renderSlots(data) {
       + '</div>';
   }).join('');
   document.querySelectorAll('.slot-disconnect').forEach((button) => {
-    button.onclick = () => disconnectSlot(Number(button.dataset.slot));
+    button.onclick = (event) => {
+      event.stopPropagation();
+      disconnectSlot(Number(button.dataset.slot));
+    };
+  });
+  document.querySelectorAll('.slot-card').forEach((card) => {
+    card.onclick = () => selectSlot(Number(card.dataset.slot));
+    card.onkeydown = (event) => {
+      if (event.key === 'Enter' || event.key === ' ') {
+        event.preventDefault();
+        selectSlot(Number(card.dataset.slot));
+      }
+    };
   });
 }
 
@@ -1100,7 +1153,7 @@ async function disconnectSlot(slot) {
     if (entry) { entry.exit = null; entry.status = 'down'; }
     state.data.connected_slots = state.data.slots.filter((s) => s.exit).length;
     if (!state.data.connected_slots) state.data.exit = null;
-    renderSlots(state.data); renderRows(); note('槽位 ' + slot + ' 已断开');
+    renderSlots(state.data); renderExitRow(state.data); renderRows(); note('槽位 ' + slot + ' 已断开');
   }
   try { await post('/api/disconnect', {slot}); refresh(); }
   catch (error) { note(error.message, true); refresh(); }

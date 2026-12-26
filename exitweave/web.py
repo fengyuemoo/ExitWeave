@@ -25,16 +25,21 @@ class ExitWeaveHTTPServer(ThreadingHTTPServer):
     ssl_context = None
 
     def get_request(self):
-        sock, addr = super().get_request()
-        if self.ssl_context is not None:
+        while True:
+            sock, addr = super().get_request()
+            if self.ssl_context is None:
+                return sock, addr
             sock.settimeout(10)
             try:
                 sock = self.ssl_context.wrap_socket(sock, server_side=True)
             except Exception:
-                sock.close()
-                raise ConnectionResetError('tls handshake failed')
+                try:
+                    sock.close()
+                except Exception:
+                    pass
+                continue
             sock.settimeout(60)
-        return sock, addr
+            return sock, addr
 
     def __init__(self, server_address, handler):
         if ':' in server_address[0]:
@@ -81,18 +86,25 @@ class SubscriptionHTTPServer:
                         return
                     rest = path[len(prefix):]
                     parts = [x for x in rest.split('/') if x]
+                    client = 'v2ray'
                     if len(parts) == 1:
                         payload = manager.subscription(parts[0])
                     elif len(parts) == 2:
                         payload = manager.subscription(parts[0], parts[1])
+                    elif len(parts) == 3:
+                        client = parts[1]
+                        payload = manager.subscription(parts[0], parts[2], client)
                     else:
                         payload = None
                     if payload is None:
                         self.send_error(404)
                         return
-                    body = payload.encode('ascii')
+                    body = payload.encode('utf-8')
                     self.send_response(200)
-                    self.send_header('Content-Type', 'text/plain; charset=utf-8')
+                    content_type = {'clash': 'application/yaml; charset=utf-8',
+                                    'sing-box': 'application/json; charset=utf-8'}.get(
+                                        client, 'text/plain; charset=utf-8')
+                    self.send_header('Content-Type', content_type)
                     self.send_header('Content-Length', str(len(body)))
                     self.send_header('Cache-Control', 'no-store')
                     self.end_headers()

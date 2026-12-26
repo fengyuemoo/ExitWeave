@@ -179,3 +179,43 @@ test('directory hides nodes connected in other slots, keeps own', () => {
   assert.match(elements['node-rows'].innerHTML, /已连接/);
   assert.match(elements['node-rows'].innerHTML, /c\.example/);
 });
+
+test('homepage SOCKS5 row follows selected slot, unconnected shows port', () => {
+  const start = app.indexOf('function proxyAddress(exit)');
+  const end = app.indexOf('\nfunction render(data)', start);
+  const ids = ['exit-heading','empty-exit','active-exit','exit-name','exit-ip',
+    'proxy-address','proxy-url','proxy-help'];
+  const elements = Object.fromEntries(ids.map((id) => [id, {
+    textContent: '', classList: { add() {}, remove() {} },
+  }]));
+  const context = {
+    state: { selectedSlot: 2, shown: true, credentialData: { slots: [
+      { slot: 1, username: 'u1', password: 'p1' },
+      { slot: 2, username: 'u2', password: 'p2' } ] } },
+    labels: { residential: '家宽住宅', unknown: '未知' },
+    $: (id) => elements[id],
+  };
+  const data = { proxy_settings: { remote_enabled: true, public_host: 'vps.example.com' },
+    slots: [
+      { slot: 1, socks_port: 20000, exit: { hostname: 'a', ip: '192.0.2.1', ip_type: 'residential', proxy_host: 'vps.example.com', port: 20000, remote_enabled: true } },
+      { slot: 2, socks_port: 21002, exit: { hostname: 'b', ip: '192.0.2.2', ip_type: 'residential', proxy_host: 'vps.example.com', port: 21002, remote_enabled: true } },
+      { slot: 3, socks_port: 21003, exit: null } ] };
+  vm.runInNewContext(app.slice(start, end) + '; renderExitRow(data);',
+    Object.assign(context, { data }));
+  assert.match(elements['exit-heading'].textContent, /槽位 2/);
+  assert.equal(elements['proxy-url'].textContent,
+    'socks5://u2:p2@vps.example.com:21002');
+  context.state.selectedSlot = 3;
+  vm.runInNewContext(app.slice(start, end) + '; renderExitRow(data);', context);
+  assert.match(elements['exit-name'].textContent, /未连接/);
+  assert.match(elements['proxy-url'].textContent, /21003.*未连接/);
+  assert.doesNotMatch(elements['proxy-url'].textContent, /u2|p2/);
+});
+
+test('subscription button in top bar opens credentials dialog', () => {
+  const html = fs.readFileSync(path.join(__dirname, '..', 'exitweave', 'web', 'index.html'), 'utf8');
+  assert.match(html, /id="refresh-button"[^>]*>刷新节点<\/button><button id="subscription-button"[^>]*>订阅链接<\/button>/);
+  assert.ok(app.includes("$('subscription-button').onclick = openCredentials;"));
+  assert.ok(app.includes("$('reveal-button').onclick = openCredentials;"));
+  assert.ok(app.includes("card.onclick = () => selectSlot(Number(card.dataset.slot));"));
+});

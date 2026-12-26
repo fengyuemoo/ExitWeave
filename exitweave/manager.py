@@ -21,7 +21,7 @@ from .socks import Socks5Server
 from .proxy_settings import ProxySettings
 from .tunnel import TunnelManager
 from .update import UpdateManager
-from .protocols import ProtocolGateway, subscription_from_links
+from .protocols import CLIENTS, PROTOCOLS, ProtocolGateway, client_subscription, subscription_from_links
 
 
 
@@ -377,8 +377,8 @@ class ExitWeaveManager:
                     f"{first.get('subscription_token', '')}")
             payload['subscription_url'] = base + '/vless'
             payload['subscription_urls'] = {
-                kind: base + '/' + kind
-                for kind in ('vless', 'vmess', 'trojan', 'socks5')}
+                kind: base + '/' + kind for kind in PROTOCOLS}
+            payload['subscription_clients'] = self._subscription_clients(base)
         self._access_file.parent.mkdir(parents=True, exist_ok=True)
         temporary = self._access_file.with_suffix('.tmp')
         temporary.write_text(json.dumps(payload, ensure_ascii=False) + '\n', encoding='utf-8')
@@ -1179,10 +1179,19 @@ class ExitWeaveManager:
         ip = exit_data.get('ip') or ''
         return ' '.join(x for x in (str(country), str(ip)) if x)
 
-    def subscription(self, token: str, protocol: str = 'vless') -> str | None:
-        """One protocol only: that protocol's node for every connected slot."""
+    @staticmethod
+    def _subscription_clients(base: str) -> dict[str, dict[str, str]]:
+        """base is .../sub/<token>; v2ray keeps the legacy bare-protocol paths."""
+        return {client: {kind: (f'{base}/{kind}' if client == 'v2ray'
+                                 else f'{base}/{client}/{kind}')
+                         for kind in PROTOCOLS}
+                for client in CLIENTS}
+
+    def subscription(self, token: str, protocol: str = 'vless',
+                     client: str = 'v2ray') -> str | None:
+        """One client format, one protocol: that protocol's node per connected slot."""
         with self.lock:
-            if protocol not in ('vless', 'vmess', 'trojan', 'socks5'):
+            if protocol not in PROTOCOLS or client not in CLIENTS:
                 return None
             connected = self._connected_slots()
             if not connected:
@@ -1193,16 +1202,25 @@ class ExitWeaveManager:
             status = self.protocols.status()
             if not status['available']:
                 return None
-            links = []
+            domain = str(status['domain'])
+            entries = []
             for slot in connected:
                 data = slot.exit or {}
-                socks = {'remote_enabled': True,
-                         'username': str(data.get('username', '')),
-                         'password': str(data.get('password', '')),
-                         'port': str(slot.socks_port)}
+                entries.append({
+                    'label': self._node_label(data),
+                    'credentials': self._slot_credentials.get(slot.index) or {},
+                    'socks': {'remote_enabled': True,
+                              'username': str(data.get('username', '')),
+                              'password': str(data.get('password', '')),
+                              'port': str(slot.socks_port)},
+                })
+            if client != 'v2ray':
+                return client_subscription(client, domain, protocol, entries)
+            links = []
+            for entry in entries:
                 slot_links = self.protocols.links(
-                    str(status['domain']), socks, self._node_label(data),
-                    credentials=self._slot_credentials.get(slot.index))
+                    domain, entry['socks'], entry['label'],
+                    credentials=entry['credentials'])
                 if protocol in slot_links:
                     links.append(slot_links[protocol])
             return subscription_from_links(links)
@@ -1325,11 +1343,12 @@ class ExitWeaveManager:
                 'slots': slot_entries,
             }
             if protocol['available']:
+                base = subscription_url.rsplit('/', 1)[0]
                 result.update(links=first.get('links', {}),
                               subscription_url=subscription_url,
-                              subscription_urls={
-                                  kind: subscription_url.rsplit('/', 1)[0] + '/' + kind
-                                  for kind in ('vless', 'vmess', 'trojan', 'socks5')})
+                              subscription_urls={kind: base + '/' + kind
+                                                 for kind in PROTOCOLS},
+                              subscription_clients=self._subscription_clients(base))
             return result
 
     def check_update(self) -> dict[str, Any]:
